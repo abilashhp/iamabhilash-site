@@ -62,9 +62,6 @@ import Layout from '../../layouts/Layout.astro';
             <button id="newBtn" class="btn primary">+ New portfolio</button>
             <button id="refreshBtn" class="btn">Refresh NAVs</button>
             <button id="runBtn" class="btn">Check now &amp; send alerts</button>
-            <span class="order">List funds by
-                <button class="btn sm" data-order="amc">AMC</button><button class="btn sm" data-order="category">Category</button>
-            </span>
         </div>
         <p id="appMsg" class="msg"></p>
 
@@ -76,7 +73,7 @@ import Layout from '../../layouts/Layout.astro';
             </div>
             <label class="check"><input id="pRebound" type="checkbox"> Also alert on rebounds — after a fall alert, email as the fund climbs +step, +2×step… above its lowest NAV since that alert</label>
             <div class="label" style="margin-top:14px;">Funds</div>
-            <p class="hint">Search by name and pick the exact plan (Direct/Regular, Growth/IDCW), or type its AMFI scheme code. Funds are sometimes renamed — e.g. ICICI Value Discovery is now “ICICI Prudential Value Fund”. Each fund shows its AMFI/SEBI category (e.g. Large Cap, Value, Contra). Funds are listed by AMC, A→Z, or by category — switch with “List funds by” at the top. Add your own tags to a fund (e.g. Retirement, SIP) with “+ tag”: type and press Enter. Click a category or tag on a portfolio to list only those funds.</p>
+            <p class="hint">Search by name and pick the exact plan (Direct/Regular, Growth/IDCW), or type its AMFI scheme code. Funds are sometimes renamed — e.g. ICICI Value Discovery is now “ICICI Prudential Value Fund”. Add your own tags with “+ tag” (type, then Enter) — e.g. Retirement, SIP — to filter by them later.</p>
             <p class="note">Use scheme code of the fund if you don't find it while typing the name of the fund.</p>
             <div class="search">
                 <input id="fundSearch" type="text" placeholder="Fund name (e.g. parag parikh flexi direct growth) or scheme code (e.g. 120323)" autocomplete="off">
@@ -103,65 +100,57 @@ import Layout from '../../layouts/Layout.astro';
 (() => {
     const $ = (id) => document.getElementById(id);
     const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    const fmtPct = (n) => (n > 0 ? '-' : '') + Math.abs(n).toFixed(2) + '%';
+    const fmtPct = (n) => (n >= 0.005 ? '-' : '') + Math.abs(n).toFixed(2) + '%';
     const byName = (a, b) => a.schemeName.localeCompare(b.schemeName, 'en', { sensitivity: 'base', numeric: true }) || String(a.schemeCode).localeCompare(String(b.schemeCode));
-    // AMFI/SEBI scheme category, e.g. "Equity Scheme - Value Fund" → Value (style).
-    // Same rules as fundCategory() in mf-alerts/core.js, for funds just picked in the editor.
-    const CAP_CATS = ['large cap', 'large & mid cap', 'flexi cap', 'multi cap', 'mid cap', 'small cap'];
-    const STYLE_CATS = ['value', 'contra', 'dividend yield', 'focused'];
+    // AMFI/SEBI scheme category — same rules as fundCategory() in mf-alerts/core.js,
+    // for funds just picked in the editor (saved funds get it with their NAVs).
+    const CATEGORY_RULES = [
+        [/large\s*&\s*mid/i, 'Large & Mid Cap', 'cap'], [/large\s*cap/i, 'Large Cap', 'cap'], [/flexi\s*cap/i, 'Flexi Cap', 'cap'],
+        [/multi\s*cap/i, 'Multi Cap', 'cap'], [/mid\s*cap/i, 'Mid Cap', 'cap'], [/small\s*cap/i, 'Small Cap', 'cap'],
+        [/value/i, 'Value', 'style'], [/contra/i, 'Contra', 'style'], [/dividend\s*yield/i, 'Dividend Yield', 'style'], [/focused/i, 'Focused', 'style'],
+        [/elss|tax\s*saver/i, 'ELSS', 'equity'], [/sectoral|thematic/i, 'Sectoral / Thematic', 'equity'],
+        [/\bindex\b|\betfs?\b/i, 'Index', 'index'],
+    ];
     function fundCategory(raw) {
         const full = String(raw ?? '').replace(/\s+/g, ' ').trim();
         if (!full) return null;
         const dash = full.indexOf(' - ');
-        const asset = dash > 0 ? full.slice(0, dash).replace(/\s+Schemes?$/i, '').trim() : '';
-        const label = (dash > 0 ? full.slice(dash + 3) : full).replace(/\s+(Funds?|Schemes?)$/i, '').trim() || full;
-        const key = label.toLowerCase();
-        const kind = CAP_CATS.includes(key) ? 'cap' : STYLE_CATS.includes(key) ? 'style' : /^equity$/i.test(asset) ? 'equity' : 'other';
-        return { label, asset, kind, full };
+        if (dash < 0) return { label: 'Uncategorised', asset: '', kind: 'none', full };
+        const asset = full.slice(0, dash).replace(/\s+Schemes?$/i, '').trim();
+        for (const [re, label, kind] of CATEGORY_RULES) if (re.test(full)) return { label, asset, kind, full };
+        return { label: full.slice(dash + 3).replace(/\s+(Funds?|Schemes?)$/i, '').trim() || full, asset, kind: 'other', full };
     }
-    const KIND_TEXT = { cap: 'market cap', style: 'style', equity: 'equity', other: '' };
-    function catBadge(cat) {
-        if (cat === undefined) return '<span class="cat pending">category…</span>';
-        if (!cat) return '<span class="cat">category unknown</span>';
-        const kind = KIND_TEXT[cat.kind] || (/^other$/i.test(cat.asset) ? '' : cat.asset);
-        return `<span class="cat ${esc(cat.kind)}" title="${esc(cat.full)}">${esc(cat.label)}${kind ? ` <i>${esc(kind)}</i>` : ''}</span>`;
+    // Category order: market cap from large to small, then styles, then the rest.
+    const CAT_ORDER = CATEGORY_RULES.map((r) => r[1]).filter((v, i, a) => a.indexOf(v) === i);
+    CAT_ORDER.splice(0, 2, 'Large Cap', 'Large & Mid Cap'); // large before large & mid
+    const catRank = (cat) => { if (!cat) return 99; const i = CAT_ORDER.indexOf(cat.label); return i >= 0 ? i : cat.kind === 'none' ? 98 : 50; };
+    const catLabel = (cat) => (cat === undefined ? 'category…' : cat ? cat.label : 'Uncategorised');
+
+    // Short fund name: "Direct Plan - Growth" and "(erstwhile …)" move out of the name
+    // (plan goes to the muted line, the full name to the tooltip); ALL-CAPS names are title-cased.
+    const PLAN_SPLIT = /\s*-\s*(?=(direct|regular|growth|idcw|dividend|bonus)\b)|\s+(?=(direct|regular)\s+plan\b)|\s+(?=growth\s+direct\b)|\s*\(erstwhile/i;
+    const ACRONYMS = /\b(sbi|hdfc|icici|idbi|uti|dsp|elss|etf|ppfas|lic|hsbc|idfc|jm|iti|pgim|nj|iifl|boi|axa|absl|us|nifty|bse|psu|esg|it|fof)\b/gi;
+    function splitName(name) {
+        const n = String(name || '');
+        const m = PLAN_SPLIT.exec(n);
+        let main = (m ? n.slice(0, m.index) : n).trim() || n;
+        const rest = m ? n.slice(m.index) : '';
+        if (main === main.toUpperCase()) main = main.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase()).replace(ACRONYMS, (w) => w.toUpperCase());
+        const plan = [/\bdirect\b/i.test(rest) ? 'Direct' : /\bregular\b/i.test(rest) ? 'Regular' : '',
+            /\bgrowth\b/i.test(rest) ? 'Growth' : /\b(idcw|dividend)\b/i.test(rest) ? 'IDCW' : '', /\bbonus\b/i.test(rest) ? 'Bonus' : ''].filter(Boolean).join(' · ');
+        return { main, plan };
     }
-    // Category order: caps from large to small, then styles, then other equity, then the rest.
-    const catRank = (cat) => {
-        if (!cat) return 99;
-        const key = cat.label.toLowerCase();
-        if (cat.kind === 'cap') return CAP_CATS.indexOf(key);
-        if (cat.kind === 'style') return 10 + STYLE_CATS.indexOf(key);
-        return cat.kind === 'equity' ? 20 : 30;
-    };
-    const byCategory = (a, b) => catRank(a.category) - catRank(b.category)
-        || (a.category ? a.category.label : '').localeCompare(b.category ? b.category.label : '') || byName(a, b);
+
+    // Sorting (remembered in this browser) and each portfolio's filters.
+    const SORTS = { amc: 'AMC, A–Z', category: 'Category', fall: 'Biggest fall' };
     let fundOrder = 'amc';
-    try { if (localStorage.getItem('mfFundOrder') === 'category') fundOrder = 'category'; } catch { /* storage off */ }
-    const fundSort = () => (fundOrder === 'category' ? byCategory : byName);
-    // Per-portfolio filter: portfolio id -> { kind: 'cat' | 'tag', value } (absent = all funds).
-    const fundFilter = new Map();
-    const tagBadge = (t) => `<span class="tag">#${esc(t)}</span>`;
-    const filterMatches = (f, r) => (f.kind === 'cat' ? !!r.category && r.category.label === f.value : (r.tags || []).includes(f.value));
-    // A chip that filters the portfolio's table to `value`; clicking the active one clears the filter.
-    function filterChip(pid, kind, value, inner, active) {
-        const on = !!active && active.kind === kind && active.value === value;
-        return `<button type="button" class="chip ${esc(on ? 'on' : '')}" data-filter="${esc(pid)}" data-kind="${esc(kind)}" data-value="${esc(value)}" aria-pressed="${esc(on)}" title="${esc(on ? 'Show all funds' : `Show only ${kind === 'tag' ? '#' + value : value} funds`)}">${inner}</button>`;
-    }
-    // Category and tag summary: each chip is a filter, with its fund count.
-    function fundSummary(rows, pid, active) {
-        const cats = new Map(), tags = new Map();
-        for (const r of rows) {
-            if (r.category) cats.set(r.category.label, { cat: r.category, n: (cats.get(r.category.label)?.n || 0) + 1 });
-            for (const t of r.tags || []) tags.set(t, (tags.get(t) || 0) + 1);
-        }
-        const catChips = [...cats.values()].sort((a, b) => catRank(a.cat) - catRank(b.cat) || a.cat.label.localeCompare(b.cat.label))
-            .map((x) => filterChip(pid, 'cat', x.cat.label, `${catBadge(x.cat)}<b class="catn">×${esc(x.n)}</b>`, active)).join('');
-        const tagChips = [...tags.entries()].sort((a, b) => a[0].localeCompare(b[0], 'en', { sensitivity: 'base' }))
-            .map(([t, n]) => filterChip(pid, 'tag', t, `${tagBadge(t)}<b class="catn">×${esc(n)}</b>`, active)).join('');
-        return catChips + (tagChips ? `<span class="sumsep"></span>${tagChips}` : '')
-            + (active ? `<button type="button" class="btn sm clearcat" data-filter="${esc(pid)}" data-kind="" data-value="">Show all ${esc(rows.length)}</button>` : '');
-    }
+    try { const v = localStorage.getItem('mfFundOrder'); if (SORTS[v]) fundOrder = v; } catch { /* storage off */ }
+    const byCategory = (a, b) => catRank(a.category) - catRank(b.category) || catLabel(a.category).localeCompare(catLabel(b.category)) || byName(a, b);
+    const usable = (r) => !r.error && !r.stale;
+    const byFall = (a, b) => (usable(b) - usable(a)) || ((b.drawdownPct || 0) - (a.drawdownPct || 0)) || byName(a, b);
+    const fundSort = () => (fundOrder === 'category' ? byCategory : fundOrder === 'fall' ? byFall : byName);
+    const views = new Map(); // portfolio id -> { cat, tag, q }
+    const viewOf = (pid) => { if (!views.has(pid)) views.set(pid, { cat: '', tag: '', q: '' }); return views.get(pid); };
     let portfolios = [], results = [], editing = null, draftFunds = [], me = null, siEmail = '', lastRunInfo = null;
 
     function setMsg(el, text, kind) { el.textContent = text || ''; el.className = 'msg' + (kind ? ' ' + kind : ''); }
@@ -285,29 +274,36 @@ import Layout from '../../layouts/Layout.astro';
         } catch (err) { setMsg($('appMsg'), err.message, 'err'); }
     }
 
-    function statusCell(r, step) {
-        if (r.error) return `<span class="pill bad">${esc(r.error)}</span>`;
+    // One "Alert" cell: the fall status, plus a rebound line when the fund is climbing off a low.
+    function alertCell(r, p) {
+        if (r.error) return `<span class="st bad" title="${esc(r.error)}">NAV unavailable</span>`;
+        if (r.stale) return `<span class="st stale">Not updating</span><div class="small">last NAV ${esc(r.latestDate)} — merged or closed?</div>`;
+        let out;
         // alertedStepPct is what has actually been emailed (from the stored state).
-        if (r.stepPct > r.alertedStepPct) return `<span class="pill bad">past -${esc(r.stepPct)}%</span><div class="small">${esc(r.alertedStepPct ? `emailed at -${r.alertedStepPct}%; ` : '')}-${esc(r.stepPct)}% email goes out at the next check</div>`;
-        if (r.stepPct > 0) return `<span class="pill bad">past -${esc(r.stepPct)}%</span><div class="small">emailed at -${esc(r.alertedStepPct)}% · next at -${esc(r.alertedStepPct + step)}%</div>`;
-        return `<span class="pill ok">OK</span><div class="small">alert at -${esc(step)}%</div>`;
+        if (r.stepPct > r.alertedStepPct) out = `<span class="st bad">−${esc(r.stepPct)}%</span> <span class="small">emails at next check</span>`;
+        else if (r.stepPct > 0) out = `<span class="st bad">−${esc(r.stepPct)}% sent</span> <span class="small">next −${esc(r.alertedStepPct + p.thresholdPct)}%</span>`;
+        else out = '<span class="st ok">OK</span>';
+        if (r.troughNav != null && r.reboundPct >= 0.05) {
+            const note = !p.reboundAlerts ? '' : r.reboundStepPct > r.reboundAlertedStepPct ? ' · emails at next check' : r.reboundAlertedStepPct ? ` · +${r.reboundAlertedStepPct}% sent` : '';
+            out += `<div class="rb" title="${esc(`Low ${r.troughNav} on ${r.troughDate}`)}">▲ ${esc(r.reboundPct.toFixed(1))}% off low${esc(note)}</div>`;
+        }
+        return out;
     }
-    function reboundCell(r, p) {
-        if (r.error || r.troughNav == null) return '<span class="small">—</span>';
-        const up = `<span class="up">+${esc(r.reboundPct.toFixed(2))}%</span><div class="small">from ${esc(r.troughNav)} on ${esc(r.troughDate)}</div>`;
-        if (!p.reboundAlerts) return up;
-        if (r.reboundStepPct > r.reboundAlertedStepPct) return up + `<div class="small">+${esc(r.reboundStepPct)}% email goes out at the next check</div>`;
-        return up + `<div class="small">${esc(r.reboundAlertedStepPct ? `emailed at +${r.reboundAlertedStepPct}% · ` : '')}next at +${esc(r.reboundAlertedStepPct + p.thresholdPct)}%</div>`;
+    const mostCommon = (xs) => { const m = new Map(); for (const x of xs) if (x) m.set(x, (m.get(x) || 0) + 1); return [...m.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || ''; };
+    // Rows for a portfolio: NAV results joined with the saved tags.
+    function rowsOf(p) {
+        const res = results.find((x) => x.id === p.id) || { rows: [] };
+        const tagsOf = new Map(p.funds.map((f) => [String(f.schemeCode), f.tags || []]));
+        return res.rows.map((r) => ({ ...r, tags: tagsOf.get(String(r.schemeCode)) || [] }));
     }
 
     function render(lastRun) {
-        const byId = new Map(results.map((r) => [r.id, r]));
         $('portfolios').innerHTML = portfolios.map((p) => `
-            <section class="card">
-                <div class="row between">
+            <section class="card pcard" data-pid="${esc(p.id)}">
+                <div class="phead">
                     <div>
                         <div class="pname">${esc(p.name)}</div>
-                        <div class="small">alerts to ${esc(p.owner)} · step ${esc(p.thresholdPct)}% · rebound alerts ${p.reboundAlerts ? 'on' : 'off'}</div>
+                        <div class="pmeta" data-meta></div>
                     </div>
                     <div class="row">
                         <button class="btn sm" data-edit="${esc(p.id)}">Edit</button>
@@ -315,35 +311,85 @@ import Layout from '../../layouts/Layout.astro';
                         <button class="btn sm danger" data-del="${esc(p.id)}">Delete</button>
                     </div>
                 </div>
-                <div class="catsum" data-catsum="${esc(p.id)}"></div>
-                <div class="scroll"><table class="tbl" data-rows="${esc(p.id)}">
-                    <thead><tr><th>Fund</th><th class="num">Latest NAV</th><th class="num">52-week high</th><th class="num">Down</th><th>Status</th><th class="num">Up from low</th></tr></thead>
+                <div class="attn" data-attn></div>
+                <div class="controls">
+                    <select data-ctl="cat" aria-label="Filter by category"></select>
+                    <select data-ctl="tag" aria-label="Filter by tag"></select>
+                    <select data-ctl="sort" aria-label="Sort funds">${Object.entries(SORTS).map(([k, v]) => `<option value="${esc(k)}">Sort: ${esc(v)}</option>`).join('')}</select>
+                    <input type="search" data-ctl="q" placeholder="Find a fund…" aria-label="Find a fund">
+                    <span class="shown" data-shown></span>
+                </div>
+                <div class="scroll"><table class="tbl funds">
+                    <thead><tr><th>Fund</th><th class="num">NAV</th><th class="num">52-week high</th><th class="num">Down</th><th>Alert</th></tr></thead>
                     <tbody></tbody>
                 </table></div>
             </section>`).join('') || '<p class="hint">No portfolios yet — add one with “+ New portfolio”.</p>';
-        for (const p of portfolios) {
-            // Tags live on the saved portfolio; the status rows carry NAVs and categories.
-            const tagsOf = new Map(p.funds.map((f) => [String(f.schemeCode), f.tags || []]));
-            const all = [...(byId.get(p.id) || { rows: [] }).rows].map((r) => ({ ...r, tags: tagsOf.get(String(r.schemeCode)) || [] })).sort(fundSort());
-            // A filter that no longer matches any fund (fund or tag removed) is dropped.
-            if (fundFilter.has(p.id) && !all.some((r) => filterMatches(fundFilter.get(p.id), r))) fundFilter.delete(p.id);
-            const active = fundFilter.get(p.id) || null;
-            const rows = active ? all.filter((r) => filterMatches(active, r)) : all;
-            document.querySelector(`[data-catsum="${CSS.escape(p.id)}"]`).innerHTML = fundSummary(all, p.id, active);
-            document.querySelector(`[data-rows="${CSS.escape(p.id)}"] tbody`).innerHTML = rows.map((r) => `
-                <tr>
-                    <td>${esc(r.schemeName)}<div class="small">${esc(r.schemeCode)} ${r.error || !r.category ? '' : filterChip(p.id, 'cat', r.category.label, catBadge(r.category), active)}${r.tags.map((t) => filterChip(p.id, 'tag', t, tagBadge(t), active)).join('')}</div></td>
-                    <td class="num">${esc(r.error ? '—' : r.latestNav)}<div class="small">${esc(r.latestDate || '')}</div></td>
-                    <td class="num">${esc(r.error ? '—' : r.peakNav)}<div class="small">${esc(r.peakDate || '')}</div></td>
-                    <td class="num ${esc(r.stepPct > 0 ? 'down' : '')}">${esc(r.error ? '—' : fmtPct(r.drawdownPct))}</td>
-                    <td>${statusCell(r, p.thresholdPct)}</td>
-                    <td class="num">${reboundCell(r, p)}</td>
-                </tr>`).join('');
-        }
-        document.querySelectorAll('[data-order]').forEach((b) => b.classList.toggle('on', b.dataset.order === fundOrder));
+        for (const p of portfolios) renderBody(p);
         $('lastRun').textContent = lastRun
             ? `Last check (${lastRun.trigger}): ${new Date(lastRun.at).toLocaleString()} · ${lastRun.alertsSent} alert(s) emailed${lastRun.errors.length ? ' · problems: ' + lastRun.errors.join('; ') : ''}`
             : 'No scheduled check has run yet.';
+    }
+    // Everything inside a portfolio card that depends on its filters (the controls themselves stay, so typing isn't interrupted).
+    function renderBody(p) {
+        const card = document.querySelector(`.pcard[data-pid="${CSS.escape(p.id)}"]`);
+        const all = rowsOf(p);
+        const v = viewOf(p.id);
+        const cats = new Map(), tags = new Map();
+        for (const r of all) {
+            if (r.category !== undefined && !r.error) cats.set(catLabel(r.category), { cat: r.category, n: (cats.get(catLabel(r.category))?.n || 0) + 1 });
+            for (const t of r.tags) tags.set(t, (tags.get(t) || 0) + 1);
+        }
+        if (v.cat && !cats.has(v.cat)) v.cat = '';
+        if (v.tag && !tags.has(v.tag)) v.tag = '';
+        const q = v.q.trim().toLowerCase();
+        const shown = all.filter((r) => (!v.cat || catLabel(r.category) === v.cat) && (!v.tag || r.tags.includes(v.tag))
+            && (!q || r.schemeName.toLowerCase().includes(q) || String(r.schemeCode).includes(q))).sort(fundSort());
+
+        const asOf = mostCommon(all.filter(usable).map((r) => r.latestDate));
+        card.querySelector('[data-meta]').textContent = [`${all.length} fund${all.length === 1 ? '' : 's'}`, `alerts every ${p.thresholdPct}% fall`,
+            `rebound alerts ${p.reboundAlerts ? 'on' : 'off'}`, asOf ? `NAVs as of ${asOf}` : ''].filter(Boolean).join(' · ');
+        const past = all.filter((r) => usable(r) && r.stepPct > 0).length, up = all.filter((r) => usable(r) && r.reboundStepPct > 0).length;
+        const stale = all.filter((r) => r.stale).length, errs = all.filter((r) => r.error).length;
+        card.querySelector('[data-attn]').innerHTML = [past && `<span class="dot bad"></span>${esc(past)} past an alert step`, up && `<span class="dot up"></span>${esc(up)} rebounding`,
+            stale && `<span class="dot stale"></span>${esc(stale)} not updating`, errs && `<span class="dot bad"></span>${esc(errs)} without NAV data`].filter(Boolean).join('<span class="sep">·</span>');
+
+        const catSel = card.querySelector('[data-ctl="cat"]'), tagSel = card.querySelector('[data-ctl="tag"]');
+        catSel.innerHTML = `<option value="">All categories</option>` + [...cats.values()].sort((a, b) => catRank(a.cat) - catRank(b.cat) || catLabel(a.cat).localeCompare(catLabel(b.cat)))
+            .map((x) => `<option value="${esc(catLabel(x.cat))}">${esc(catLabel(x.cat))} (${esc(x.n)})</option>`).join('');
+        catSel.value = v.cat;
+        tagSel.innerHTML = `<option value="">All tags</option>` + [...tags.entries()].sort((a, b) => a[0].localeCompare(b[0], 'en', { sensitivity: 'base' }))
+            .map(([t, n]) => `<option value="${esc(t)}">#${esc(t)} (${esc(n)})</option>`).join('');
+        tagSel.value = v.tag;
+        tagSel.hidden = !tags.size;
+        card.querySelector('[data-ctl="sort"]').value = fundOrder;
+        const filtered = v.cat || v.tag || q;
+        card.querySelector('[data-shown]').innerHTML = filtered
+            ? `${esc(shown.length)} of ${esc(all.length)} <button type="button" class="linkbtn" data-clear="${esc(p.id)}">Clear</button>` : '';
+
+        // Sorted by category (and not narrowed to one): small group headings instead of a label on every row.
+        const grouped = fundOrder === 'category' && !v.cat;
+        let lastGroup = null;
+        card.querySelector('tbody').innerHTML = shown.map((r) => {
+            const { main, plan } = splitName(r.schemeName);
+            let head = '';
+            if (grouped && catLabel(r.category) !== lastGroup) {
+                lastGroup = catLabel(r.category);
+                head = `<tr class="grp"><td colspan="5">${esc(lastGroup)} <span>${esc(shown.filter((x) => catLabel(x.category) === lastGroup).length)}</span></td></tr>`;
+            }
+            const meta = [plan, grouped ? '' : catLabel(r.error ? null : r.category), String(r.schemeCode)].filter(Boolean).join(' · ');
+            const dateNote = !r.error && r.latestDate !== asOf ? `<div class="small ${esc(r.stale ? 'warnd' : '')}">${esc(r.latestDate)}</div>` : '';
+            return head + `
+                <tr class="${esc(r.stale ? 'is-stale' : '')}">
+                    <td class="fund" title="${esc(r.schemeName + (r.category && r.category.full ? '\n' + r.category.full : ''))}">
+                        <div class="fname">${esc(main)}</div>
+                        <div class="fmeta">${esc(meta)}${r.tags.map((t) => ` <span class="tagt">#${esc(t)}</span>`).join('')}</div>
+                    </td>
+                    <td class="num c-nav" data-label="NAV">${esc(r.error ? '—' : r.latestNav)}${dateNote}</td>
+                    <td class="num c-high" data-label="52-week high">${esc(r.error ? '—' : r.peakNav)}<div class="small">${esc(r.peakDate || '')}</div></td>
+                    <td class="num c-down ${esc(usable(r) && r.stepPct > 0 ? 'down' : '')}">${esc(usable(r) ? fmtPct(r.drawdownPct) : '—')}</td>
+                    <td class="alert">${alertCell(r, p)}</td>
+                </tr>`;
+        }).join('') || `<tr><td colspan="5" class="small">${esc(all.length ? 'No funds match these filters.' : 'No NAV data yet.')}</td></tr>`;
     }
 
     function openEditor(p) {
@@ -369,7 +415,8 @@ import Layout from '../../layouts/Layout.astro';
     function renderDraft() {
         $('fundTable').querySelector('tbody').innerHTML = draftFunds.map((f, i) => `
             <tr>
-                <td>${esc(f.schemeName)}<div class="small">${esc(f.schemeCode)} ${catBadge(f.category)}</div>
+                <td title="${esc(f.schemeName)}"><div class="fname">${esc(splitName(f.schemeName).main)}</div>
+                    <div class="fmeta">${esc([splitName(f.schemeName).plan, catLabel(f.category), String(f.schemeCode)].filter(Boolean).join(' · '))}</div>
                     <div class="tagedit">${(f.tags || []).map((t, j) => `<span class="tag">#${esc(t)}<button type="button" class="untag" data-untag="${i}" data-tagidx="${j}" aria-label="Remove tag ${esc(t)}" title="Remove tag">×</button></span>`).join('')}<input class="taginput" data-tagfor="${i}" list="tagSuggest" maxlength="24" placeholder="+ tag" aria-label="Add a tag to ${esc(f.schemeName)}"></div></td>
                 <td class="num"><button class="btn sm danger" data-remove="${i}">Remove</button></td>
             </tr>`).join('') || '<tr><td colspan="2" class="small">No funds yet — search above.</td></tr>';
@@ -494,12 +541,26 @@ import Layout from '../../layouts/Layout.astro';
     });
     $('cancelBtn').addEventListener('click', () => { $('editor').hidden = true; });
     $('newBtn').addEventListener('click', () => openEditor(null));
-    document.querySelectorAll('[data-order]').forEach((b) => b.addEventListener('click', () => {
-        fundOrder = b.dataset.order;
-        try { localStorage.setItem('mfFundOrder', fundOrder); } catch { /* storage off */ }
-        render(lastRunInfo);
-        if (!$('editor').hidden) { draftFunds.sort(fundSort()); renderDraft(); }
-    }));
+    // Filters and sort: only the card's body re-renders, so the search box keeps focus.
+    const pidOf = (el) => el.closest('.pcard')?.dataset.pid;
+    $('portfolios').addEventListener('change', (e) => {
+        const ctl = e.target.dataset.ctl, pid = pidOf(e.target);
+        if (!ctl || !pid || ctl === 'q') return;
+        if (ctl === 'sort') {
+            fundOrder = e.target.value;
+            try { localStorage.setItem('mfFundOrder', fundOrder); } catch { /* storage off */ }
+            portfolios.forEach(renderBody);
+            return;
+        }
+        viewOf(pid)[ctl] = e.target.value;
+        renderBody(portfolios.find((x) => x.id === pid));
+    });
+    $('portfolios').addEventListener('input', (e) => {
+        if (e.target.dataset.ctl !== 'q') return;
+        const pid = pidOf(e.target);
+        viewOf(pid).q = e.target.value;
+        renderBody(portfolios.find((x) => x.id === pid));
+    });
     $('refreshBtn').addEventListener('click', load);
     $('runBtn').addEventListener('click', async () => {
         if (!confirm('Run the check now? Funds past a new step will be emailed, exactly as the daily check would.')) return;
@@ -513,11 +574,10 @@ import Layout from '../../layouts/Layout.astro';
     $('portfolios').addEventListener('click', async (e) => {
         const b = e.target.closest('button');
         if (!b) return;
-        if (b.dataset.filter !== undefined) {
-            const pid = b.dataset.filter, cur = fundFilter.get(pid);
-            const next = { kind: b.dataset.kind, value: b.dataset.value };
-            if (!next.kind || (cur && cur.kind === next.kind && cur.value === next.value)) fundFilter.delete(pid); else fundFilter.set(pid, next);
-            render(lastRunInfo);
+        if (b.dataset.clear) {
+            views.set(b.dataset.clear, { cat: '', tag: '', q: '' });
+            b.closest('.pcard').querySelector('[data-ctl="q"]').value = '';
+            renderBody(portfolios.find((x) => x.id === b.dataset.clear));
             return;
         }
         const p = portfolios.find((x) => x.id === (b.dataset.edit || b.dataset.test || b.dataset.del));
@@ -588,32 +648,61 @@ input:focus { outline: none; border-color: #60a5fa; }
 .note { font-size: 0.8rem; color: #fde68a; background: rgba(234,179,8,0.1); border: 1px solid rgba(234,179,8,0.3); border-radius: 8px; padding: 7px 11px; margin-bottom: 12px; }
 label.check { flex-direction: row; align-items: center; gap: 8px; margin-top: 12px; cursor: pointer; }
 label.check input { width: 16px; height: 16px; padding: 0; accent-color: #2563eb; }
-.up { color: #86efac; font-weight: 700; }
-.order { display: inline-flex; align-items: center; gap: 0; margin-left: auto; font-size: 0.75rem; color: #94a3b8; }
-.order .btn { margin-left: 6px; }
-.order .btn + .btn { margin-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
-.order .btn:first-of-type { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.order .btn.on { background: #1e3a8a; border-color: #3b82f6; }
-.cat { display: inline-block; font-size: 0.68rem; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: rgba(148,163,184,0.15); color: #cbd5e1; margin-top: 3px; white-space: nowrap; }
-.cat i { font-style: normal; font-weight: 400; opacity: 0.75; margin-left: 2px; }
-.cat.cap { background: rgba(59,130,246,0.18); color: #93c5fd; }
-.cat.style { background: rgba(168,85,247,0.18); color: #d8b4fe; }
-.cat.equity { background: rgba(20,184,166,0.16); color: #5eead4; }
-.cat.pending { opacity: 0.6; }
-.catsum { margin: -4px 0 10px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
-.catn { font-size: 0.7rem; color: #94a3b8; margin-left: 2px; font-weight: 600; }
-.chip { display: inline-flex; align-items: center; background: none; border: 1px solid transparent; border-radius: 999px; padding: 1px 4px 1px 1px; cursor: pointer; font: inherit; color: inherit; }
-.chip .cat { margin-top: 0; }
-.chip:hover { border-color: #475569; }
-.chip.on { border-color: #60a5fa; background: rgba(96,165,250,0.12); }
-.btn.clearcat { padding: 2px 9px; font-size: 0.7rem; }
-.tag { display: inline-flex; align-items: center; font-size: 0.68rem; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: rgba(245,158,11,0.16); color: #fcd34d; white-space: nowrap; }
-.sumsep { width: 1px; height: 16px; background: #334155; margin: 0 4px; }
-td .chip { margin-left: 2px; padding: 0 2px; vertical-align: middle; }
+.tag { display: inline-flex; align-items: center; font-size: 0.68rem; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: rgba(245,158,11,0.14); color: #fcd34d; white-space: nowrap; }
 .tagedit { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 5px; }
 .untag { background: none; border: 0; color: inherit; cursor: pointer; padding: 0 0 0 4px; font-size: 0.8rem; line-height: 1; opacity: 0.7; }
 .untag:hover { opacity: 1; }
 input.taginput { width: 110px; padding: 2px 8px; font-size: 0.72rem; border-radius: 999px; }
+/* Portfolio card */
+.phead { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.pmeta { font-size: 0.75rem; color: #94a3b8; margin-top: 2px; }
+.attn { font-size: 0.75rem; color: #cbd5e1; margin: 8px 0 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.attn:empty { display: none; }
+.attn .sep { color: #475569; margin: 0 4px; }
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; }
+.dot.bad { background: #f87171; } .dot.up { background: #4ade80; } .dot.stale { background: #fbbf24; }
+.controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 14px 0 6px; }
+.controls select, .controls input { background: #0f172a; border: 1px solid #334155; border-radius: 8px; color: #e2e8f0; padding: 6px 10px; font: inherit; font-size: 0.8rem; }
+.controls select:focus, .controls input:focus { outline: none; border-color: #60a5fa; }
+.controls input[type="search"] { flex: 1; min-width: 160px; max-width: 260px; }
+.controls select[hidden] { display: none; }
+.shown { font-size: 0.75rem; color: #94a3b8; margin-left: auto; }
+.linkbtn { background: none; border: 0; color: #60a5fa; cursor: pointer; font: inherit; padding: 0 0 0 6px; }
+/* Fund table */
+.tbl.funds td { padding: 9px 8px; }
+.fname { color: #f1f5f9; font-weight: 500; line-height: 1.35; }
+.fmeta { font-size: 0.72rem; color: #94a3b8; margin-top: 2px; }
+.tagt { color: #fbbf24; }
+.tbl tr.grp td { padding: 14px 8px 4px; font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #94a3b8; border-bottom: 1px solid #334155; }
+.tbl tr.grp td span { color: #64748b; margin-left: 4px; }
+.tbl tr.is-stale td { opacity: 0.6; }
+.tbl td.alert { white-space: nowrap; }
+.st { display: inline-block; font-size: 0.72rem; font-weight: 700; padding: 1px 8px; border-radius: 999px; }
+.st.ok { color: #64748b; font-weight: 600; padding-left: 0; }
+.st.bad { background: rgba(239,68,68,0.15); color: #fca5a5; }
+.st.stale { background: rgba(251,191,36,0.14); color: #fcd34d; }
+.rb { font-size: 0.72rem; color: #86efac; margin-top: 3px; }
+.warnd { color: #fbbf24; }
+/* Phones: each fund becomes a small block — name, then NAV | fall, then alert | 52-week high. */
+@media (max-width: 640px) {
+    .tbl.funds, .tbl.funds tbody { display: block; width: 100%; }
+    .tbl.funds thead { display: none; }
+    .tbl.funds tr:not(.grp) { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "fund fund" "nav down" "alert high"; gap: 4px 12px; padding: 10px 0; border-bottom: 1px solid rgba(51,65,85,0.6); }
+    .tbl.funds tr.grp { display: block; }
+    .tbl.funds tr.grp td { display: block; }
+    .tbl.funds tr:not(.grp) td { display: block; padding: 0; border: 0; }
+    .tbl.funds td.fund { grid-area: fund; }
+    .tbl.funds td.c-nav { grid-area: nav; text-align: left; }
+    .tbl.funds td.c-down { grid-area: down; }
+    .tbl.funds td.alert { grid-area: alert; white-space: normal; }
+    .tbl.funds td.c-high { grid-area: high; }
+    .tbl.funds td[data-label]::before { content: attr(data-label) " "; color: #64748b; font-size: 0.7rem; }
+    .tbl.funds td.c-nav .small { display: inline; margin-left: 4px; }
+    .tbl.funds td.c-high .small { display: none; }
+    .controls select { flex: 1; min-width: 0; }
+    .controls input[type="search"] { max-width: none; flex-basis: 100%; }
+    .shown { margin-left: 0; }
+}
 .search { position: relative; margin-bottom: 10px; }
 .search input { width: 100%; }
 #searchResults { list-style: none; position: absolute; left: 0; right: 0; top: 100%; z-index: 10; background: #0f172a; border: 1px solid #334155; border-radius: 8px; max-height: 280px; overflow-y: auto; margin-top: 4px; }

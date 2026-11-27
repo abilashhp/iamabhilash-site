@@ -91,7 +91,10 @@ export function alertLevel(drawdownPct, thresholdPct) {
 // prevState: this portfolio's slice of the `state` key.
 // Each alert row has kind 'drop' (fell past a step below the 52-week high) or
 // 'rebound' (climbed a step above the trough since the last drop alert).
-export function evaluatePortfolio(portfolio, navInfo, prevState = {}, now = new Date()) {
+// staleBefore (ms): a fund whose latest NAV is older is flagged `stale` (scheme
+// merged, closed or not updating) and never alerts; its state is left as it was.
+export const STALE_DAYS = 30;
+export function evaluatePortfolio(portfolio, navInfo, prevState = {}, now = new Date(), { staleBefore = null } = {}) {
   const threshold = portfolio.thresholdPct || DEFAULT_THRESHOLD;
   const rows = [], alerts = [], nextState = {};
   for (const fund of portfolio.funds) {
@@ -105,6 +108,11 @@ export function evaluatePortfolio(portfolio, navInfo, prevState = {}, now = new 
       continue;
     }
     const { points, ...info } = result;
+    if (staleBefore !== null && parseNavDate(info.latestDate) < staleBefore) {
+      rows.push({ ...base, ...info, stale: true, stepPct: 0, alertedStepPct: prev ? prev.alertedStepPct || 0 : 0, reboundPct: null, reboundStepPct: 0, reboundAlertedStepPct: 0, troughNav: null, troughDate: null });
+      if (prev) nextState[code] = prev;
+      continue;
+    }
     // Steps are kept as percentages so changing the threshold doesn't misread
     // what was already alerted. The deepest step alerted stays until the fund
     // recovers to under one step down; partial recoveries don't re-alert.
@@ -282,23 +290,31 @@ export async function fetchSchemeHistory(code, fetchImpl = fetch, { attempts = 3
 }
 
 // AMFI's scheme category (SEBI's classification), as mfapi returns it, e.g.
-// "Equity Scheme - Value Fund", "Equity Schemes - Contra Fund",
-// "Hybrid Scheme - Balanced Advantage", "Other Scheme - Index Funds".
-// kind: 'cap' (market-cap based), 'style' (investment style), 'equity'
-// (other equity: ELSS, sectoral/thematic…), or 'other' (debt, hybrid, index…).
+// "Equity Scheme - Value Fund", "Equity Schemes - ELSS- Tax Saver Fund",
+// "Index Funds - Equity Funds", "Other Scheme - Index Funds". AMFI's spelling
+// varies, so the label is normalised to one name per category. Legacy or odd
+// values with no "<asset> - <category>" shape ("Income" on pre-2018 schemes,
+// an AMC's old name) are "Uncategorised"; `full` keeps AMFI's text.
+// kind: 'cap' (market-cap based), 'style' (investment style), 'equity' (ELSS,
+// sectoral/thematic), 'index', 'other' (hybrid, debt…), 'none' (uncategorised).
 // SEBI has no "growth" category, so growth vs value is only known for the
 // style categories themselves.
-const CAP_CATEGORIES = ['large cap', 'large & mid cap', 'flexi cap', 'multi cap', 'mid cap', 'small cap'];
-const STYLE_CATEGORIES = ['value', 'contra', 'dividend yield', 'focused'];
+const CATEGORY_RULES = [
+  [/large\s*&\s*mid/i, 'Large & Mid Cap', 'cap'], [/large\s*cap/i, 'Large Cap', 'cap'], [/flexi\s*cap/i, 'Flexi Cap', 'cap'],
+  [/multi\s*cap/i, 'Multi Cap', 'cap'], [/mid\s*cap/i, 'Mid Cap', 'cap'], [/small\s*cap/i, 'Small Cap', 'cap'],
+  [/value/i, 'Value', 'style'], [/contra/i, 'Contra', 'style'], [/dividend\s*yield/i, 'Dividend Yield', 'style'], [/focused/i, 'Focused', 'style'],
+  [/elss|tax\s*saver/i, 'ELSS', 'equity'], [/sectoral|thematic/i, 'Sectoral / Thematic', 'equity'],
+  [/\bindex\b|\betfs?\b/i, 'Index', 'index'],
+];
 export function fundCategory(raw) {
   const full = String(raw ?? '').replace(/\s+/g, ' ').trim();
   if (!full) return null;
   const dash = full.indexOf(' - ');
-  const asset = dash > 0 ? full.slice(0, dash).replace(/\s+Schemes?$/i, '').trim() : '';
-  const label = (dash > 0 ? full.slice(dash + 3) : full).replace(/\s+(Funds?|Schemes?)$/i, '').trim() || full;
-  const key = label.toLowerCase();
-  const kind = CAP_CATEGORIES.includes(key) ? 'cap' : STYLE_CATEGORIES.includes(key) ? 'style' : /^equity$/i.test(asset) ? 'equity' : 'other';
-  return { label, asset, kind, full };
+  if (dash < 0) return { label: 'Uncategorised', asset: '', kind: 'none', full };
+  const asset = full.slice(0, dash).replace(/\s+Schemes?$/i, '').trim();
+  for (const [re, label, kind] of CATEGORY_RULES) if (re.test(full)) return { label, asset, kind, full };
+  const label = full.slice(dash + 3).replace(/\s+(Funds?|Schemes?)$/i, '').trim() || full;
+  return { label, asset, kind: 'other', full };
 }
 
 // One fetch per distinct scheme across all portfolios.
@@ -332,12 +348,15 @@ export async function runChecks(env, { dryRun = false, owner = null, mailer = nu
   const state = await readJson(kv, 'state', {});
   const access = await getAccess(kv);
   const navInfo = await loadNavInfo(portfolios.flatMap((p) => p.funds.map((f) => f.schemeCode)), fetchImpl, fetchOpts);
+  // Staleness is judged against the newest NAV in this run, not the clock: NAVs lag weekends and holidays.
+  const newest = Math.max(...Object.values(navInfo).map((x) => (x.latestDate ? parseNavDate(x.latestDate) : -Infinity)));
+  const staleBefore = Number.isFinite(newest) ? newest - STALE_DAYS * DAY_MS : null;
   const siteUrl = env.SITE_URL || 'https://www.iamabhilash.in';
   const results = [];
   // A full run rebuilds state (dropping deleted portfolios); a per-owner run keeps everyone else's.
   const nextState = owner ? { ...state } : {};
   for (const p of portfolios) {
-    const { rows, alerts, nextState: ps } = evaluatePortfolio(p, navInfo, state[p.id] || {}, now);
+    const { rows, alerts, nextState: ps } = evaluatePortfolio(p, navInfo, state[p.id] || {}, now, { staleBefore });
     const result = {
       id: p.id, name: p.name, owner: p.owner, rows,
       alerts: alerts.map((a) => ({ kind: a.kind, schemeCode: a.schemeCode, schemeName: a.schemeName, drawdownPct: a.drawdownPct, stepPct: a.stepPct, reboundPct: a.reboundPct, reboundStepPct: a.reboundStepPct })),

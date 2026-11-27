@@ -283,10 +283,14 @@ test('scheme categories become a short label and a kind', () => {
   assert.deepEqual(c('Equity Scheme - Flexi Cap Fund'), ['Flexi Cap', 'Equity', 'cap']);
   assert.deepEqual(c('Equity Scheme - Dividend Yield Fund'), ['Dividend Yield', 'Equity', 'style']);
   assert.deepEqual(c('Equity Scheme - ELSS'), ['ELSS', 'Equity', 'equity']);
-  assert.deepEqual(c('Equity Scheme - Sectoral/ Thematic'), ['Sectoral/ Thematic', 'Equity', 'equity']);
+  assert.deepEqual(c('Equity Schemes - ELSS- Tax Saver Fund'), ['ELSS', 'Equity', 'equity']); // AMFI spells it two ways
+  assert.deepEqual(c('Equity Scheme - Sectoral/ Thematic'), ['Sectoral / Thematic', 'Equity', 'equity']);
   assert.deepEqual(c('Hybrid Scheme - Balanced Advantage'), ['Balanced Advantage', 'Hybrid', 'other']);
-  assert.deepEqual(c('Other Scheme - Index Funds'), ['Index', 'Other', 'other']);
-  assert.deepEqual(c('Income'), ['Income', '', 'other']);
+  assert.deepEqual(c('Other Scheme - Index Funds'), ['Index', 'Other', 'index']);
+  assert.deepEqual(c('Index Funds - Equity Funds'), ['Index', 'Index Funds', 'index']);
+  assert.deepEqual(c('Income'), ['Uncategorised', '', 'none']); // legacy label
+  assert.deepEqual(c('Formerly Known as IIFL Mutual Fund'), ['Uncategorised', '', 'none']);
+  assert.equal(fundCategory('Income').full, 'Income');
   assert.equal(fundCategory(''), null);
   assert.equal(fundCategory(undefined), null);
   assert.equal(fundCategory('Equity Scheme - Value Fund').full, 'Equity Scheme - Value Fund');
@@ -317,4 +321,24 @@ test('fund tags are cleaned, de-duplicated ignoring case, and limited', () => {
   assert.throws(() => validatePortfolio({ ...base, funds: [{ schemeCode: '1234', tags: ['a,b'] }] }), /no commas/);
   assert.throws(() => validatePortfolio({ ...base, funds: [{ schemeCode: '1234', tags: ['x'.repeat(25)] }] }), /up to 24 characters/);
   assert.throws(() => validatePortfolio({ ...base, funds: [{ schemeCode: '1234', tags: ['1', '2', '3', '4', '5', '6', '7', '8', '9'] }] }), /At most 8 tags/);
+});
+
+// ---------- Stale schemes ----------
+test('a fund whose NAV stopped updating is flagged stale and never alerts', async () => {
+  const p = { id: 'p1', name: 'P', thresholdPct: 5, reboundAlerts: true, funds: [{ schemeCode: '1', schemeName: 'Old' }, { schemeCode: '2', schemeName: 'Live' }] };
+  const old = { ...info(20), latestDate: '15-02-2013' };
+  const r = evaluatePortfolio(p, { 1: old, 2: info(6) }, { 1: { alertedStepPct: 5 } }, new Date(), { staleBefore: Date.UTC(2026, 8, 30) });
+  assert.equal(r.rows[0].stale, true);
+  assert.deepEqual(r.alerts.map((a) => a.schemeName), ['Live']);
+  assert.deepEqual(r.nextState['1'], { alertedStepPct: 5 }); // left as it was
+  // In a run, "stale" is relative to the newest NAV fetched, not the clock.
+  const kv = fakeKv({ portfolios: [{ ...PORTFOLIOS[0], funds: [{ schemeCode: '111', schemeName: 'Dead' }, { schemeCode: '222', schemeName: 'Live' }] }], access: ACCESS });
+  const impl = async (url) => {
+    const code = url.split('/').pop();
+    return new Response(JSON.stringify({ data: code === '111' ? history([80, 100], Date.UTC(2018, 3, 27)) : history([100]) }));
+  };
+  const { mailer, sent } = fakeMailer();
+  const { results } = await runChecks(ENV(kv), { fetchImpl: impl, fetchOpts: FAST, mailer });
+  assert.equal(results[0].rows[0].stale, true);
+  assert.equal(sent.length, 0);
 });
