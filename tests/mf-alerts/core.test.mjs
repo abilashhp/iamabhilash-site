@@ -306,3 +306,15 @@ test('a run attaches each fund\'s category from the NAV source; emails show it',
   assert.match(sent[0].text, /• Falling Fund \(Contra\)\n/);
   assert.match(sent[0].html, />Contra</);
 });
+
+// ---------- Tags ----------
+test('fund tags are cleaned, de-duplicated ignoring case, and limited', () => {
+  const base = { name: 'n', funds: [{ schemeCode: '1234', schemeName: 'A', tags: ['  Retirement ', 'SIP', 'retirement', '', 'Kids   education'] }] };
+  assert.deepEqual(validatePortfolio(base).funds[0], { schemeCode: '1234', schemeName: 'A', tags: ['Retirement', 'SIP', 'Kids education'] });
+  // No tags: nothing stored.
+  assert.deepEqual(validatePortfolio({ ...base, funds: [{ schemeCode: '1234', schemeName: 'A', tags: [' '] }] }).funds[0], { schemeCode: '1234', schemeName: 'A' });
+  assert.throws(() => validatePortfolio({ ...base, funds: [{ schemeCode: '1234', tags: 'SIP' }] }), /should be a list/);
+  assert.throws(() => validatePortfolio({ ...base, funds: [{ schemeCode: '1234', tags: ['a,b'] }] }), /no commas/);
+  assert.throws(() => validatePortfolio({ ...base, funds: [{ schemeCode: '1234', tags: ['x'.repeat(25)] }] }), /up to 24 characters/);
+  assert.throws(() => validatePortfolio({ ...base, funds: [{ schemeCode: '1234', tags: ['1', '2', '3', '4', '5', '6', '7', '8', '9'] }] }), /At most 8 tags/);
+});

@@ -16,7 +16,8 @@
 // revoked stop getting alerts.
 //
 // KV layout (binding MF_KV):
-//   portfolios  [{ id, owner, name, thresholdPct, reboundAlerts, funds: [{ schemeCode, schemeName }] }]
+//   portfolios  [{ id, owner, name, thresholdPct, reboundAlerts, funds: [{ schemeCode, schemeName, tags? }] }]
+//               (tags: the owner's own labels, e.g. ["Retirement", "SIP"]; omitted when none)
 //               (funds sorted by name, which starts with the AMC, so they group by AMC)
 //   state       { [portfolioId]: { [schemeCode]: { alertedStepPct, drawdownPct, peakNav, peakDate, latestDate, alertedAt,
 //                                                  dipFrom, troughNav, troughDate, reboundAlertedStepPct } } }
@@ -26,7 +27,7 @@ import { getAccess, hasAccess } from './auth.js';
 
 export const DEFAULT_THRESHOLD = 5;
 export const LOOKBACK_DAYS = 365;
-export const LIMITS = { portfolios: 30, portfoliosPerUser: 10, fundsPerPortfolio: 40, distinctSchemes: 45 };
+export const LIMITS = { portfolios: 30, portfoliosPerUser: 10, fundsPerPortfolio: 40, distinctSchemes: 45, tagsPerFund: 8, tagLength: 24 };
 const NAV_API = 'https://api.mfapi.in/mf/';
 const DAY_MS = 86400000;
 
@@ -234,11 +235,30 @@ export function validatePortfolio(input) {
     if (seen.has(schemeCode)) throw new Error(`Scheme ${schemeCode} is listed twice.`);
     seen.add(schemeCode);
     const schemeName = String(f.schemeName || '').trim().slice(0, 160) || `Scheme ${schemeCode}`;
-    return { schemeCode, schemeName };
+    const tags = cleanTags(f.tags, schemeName);
+    return tags.length ? { schemeCode, schemeName, tags } : { schemeCode, schemeName };
   });
   clean.sort(compareFunds);
   const id = input.id && /^[a-z0-9-]{6,40}$/.test(input.id) ? input.id : null;
   return { id, name, thresholdPct: +thresholdPct.toFixed(2), reboundAlerts: input.reboundAlerts === true, funds: clean };
+}
+
+// A fund's tags: trimmed, inner spaces collapsed, duplicates dropped ignoring
+// case (the first spelling wins). Commas separate tags in the editor, so none inside one.
+function cleanTags(input, schemeName) {
+  if (input === undefined || input === null) return [];
+  if (!Array.isArray(input)) throw new Error(`Tags for ${schemeName} should be a list.`);
+  const out = [], seen = new Set();
+  for (const raw of input) {
+    const tag = String(raw ?? '').replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim();
+    if (!tag) continue;
+    if (tag.length > LIMITS.tagLength || tag.includes(',')) throw new Error(`Tag "${tag.slice(0, 40)}" on ${schemeName}: up to ${LIMITS.tagLength} characters, no commas.`);
+    if (seen.has(tag.toLowerCase())) continue;
+    seen.add(tag.toLowerCase());
+    out.push(tag);
+  }
+  if (out.length > LIMITS.tagsPerFund) throw new Error(`At most ${LIMITS.tagsPerFund} tags per fund (${schemeName} has ${out.length}).`);
+  return out;
 }
 
 export const compareFunds = (a, b) =>

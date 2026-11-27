@@ -76,12 +76,13 @@ import Layout from '../../layouts/Layout.astro';
             </div>
             <label class="check"><input id="pRebound" type="checkbox"> Also alert on rebounds — after a fall alert, email as the fund climbs +step, +2×step… above its lowest NAV since that alert</label>
             <div class="label" style="margin-top:14px;">Funds</div>
-            <p class="hint">Search by name and pick the exact plan (Direct/Regular, Growth/IDCW), or type its AMFI scheme code. Funds are sometimes renamed — e.g. ICICI Value Discovery is now “ICICI Prudential Value Fund”. Each fund shows its AMFI/SEBI category (e.g. Large Cap, Value, Contra). Funds are listed by AMC, A→Z, or by category — switch with “List funds by” at the top.</p>
+            <p class="hint">Search by name and pick the exact plan (Direct/Regular, Growth/IDCW), or type its AMFI scheme code. Funds are sometimes renamed — e.g. ICICI Value Discovery is now “ICICI Prudential Value Fund”. Each fund shows its AMFI/SEBI category (e.g. Large Cap, Value, Contra). Funds are listed by AMC, A→Z, or by category — switch with “List funds by” at the top. Add your own tags to a fund (e.g. Retirement, SIP) with “+ tag”: type and press Enter. Click a category or tag on a portfolio to list only those funds.</p>
             <p class="note">Use scheme code of the fund if you don't find it while typing the name of the fund.</p>
             <div class="search">
                 <input id="fundSearch" type="text" placeholder="Fund name (e.g. parag parikh flexi direct growth) or scheme code (e.g. 120323)" autocomplete="off">
                 <ul id="searchResults" hidden></ul>
             </div>
+            <datalist id="tagSuggest"></datalist>
             <table class="tbl" id="fundTable">
                 <thead><tr><th>Fund</th><th></th></tr></thead>
                 <tbody></tbody>
@@ -138,15 +139,28 @@ import Layout from '../../layouts/Layout.astro';
     let fundOrder = 'amc';
     try { if (localStorage.getItem('mfFundOrder') === 'category') fundOrder = 'category'; } catch { /* storage off */ }
     const fundSort = () => (fundOrder === 'category' ? byCategory : byName);
-    // Per-portfolio category filter: portfolio id -> category label (absent = all funds).
-    const catFilter = new Map();
-    // The summary chips are buttons: click one to list only that category, again to list all.
-    function categorySummary(rows, pid, active) {
-        const counts = new Map();
-        for (const r of rows) if (r.category) counts.set(r.category.label, { cat: r.category, n: (counts.get(r.category.label)?.n || 0) + 1 });
-        const chips = [...counts.values()].sort((a, b) => catRank(a.cat) - catRank(b.cat) || a.cat.label.localeCompare(b.cat.label))
-            .map((x) => `<button type="button" class="chip ${esc(x.cat.label === active ? 'on' : '')}" data-catfilter="${esc(pid)}" data-cat="${esc(x.cat.label)}" aria-pressed="${esc(x.cat.label === active)}" title="${esc(x.cat.label === active ? 'Show all funds' : `Show only ${x.cat.label} funds`)}">${catBadge(x.cat)}<b class="catn">×${esc(x.n)}</b></button>`).join('');
-        return chips + (active ? `<button type="button" class="btn sm clearcat" data-catfilter="${esc(pid)}" data-cat="">Show all ${esc(rows.length)}</button>` : '');
+    // Per-portfolio filter: portfolio id -> { kind: 'cat' | 'tag', value } (absent = all funds).
+    const fundFilter = new Map();
+    const tagBadge = (t) => `<span class="tag">#${esc(t)}</span>`;
+    const filterMatches = (f, r) => (f.kind === 'cat' ? !!r.category && r.category.label === f.value : (r.tags || []).includes(f.value));
+    // A chip that filters the portfolio's table to `value`; clicking the active one clears the filter.
+    function filterChip(pid, kind, value, inner, active) {
+        const on = !!active && active.kind === kind && active.value === value;
+        return `<button type="button" class="chip ${esc(on ? 'on' : '')}" data-filter="${esc(pid)}" data-kind="${esc(kind)}" data-value="${esc(value)}" aria-pressed="${esc(on)}" title="${esc(on ? 'Show all funds' : `Show only ${kind === 'tag' ? '#' + value : value} funds`)}">${inner}</button>`;
+    }
+    // Category and tag summary: each chip is a filter, with its fund count.
+    function fundSummary(rows, pid, active) {
+        const cats = new Map(), tags = new Map();
+        for (const r of rows) {
+            if (r.category) cats.set(r.category.label, { cat: r.category, n: (cats.get(r.category.label)?.n || 0) + 1 });
+            for (const t of r.tags || []) tags.set(t, (tags.get(t) || 0) + 1);
+        }
+        const catChips = [...cats.values()].sort((a, b) => catRank(a.cat) - catRank(b.cat) || a.cat.label.localeCompare(b.cat.label))
+            .map((x) => filterChip(pid, 'cat', x.cat.label, `${catBadge(x.cat)}<b class="catn">×${esc(x.n)}</b>`, active)).join('');
+        const tagChips = [...tags.entries()].sort((a, b) => a[0].localeCompare(b[0], 'en', { sensitivity: 'base' }))
+            .map(([t, n]) => filterChip(pid, 'tag', t, `${tagBadge(t)}<b class="catn">×${esc(n)}</b>`, active)).join('');
+        return catChips + (tagChips ? `<span class="sumsep"></span>${tagChips}` : '')
+            + (active ? `<button type="button" class="btn sm clearcat" data-filter="${esc(pid)}" data-kind="" data-value="">Show all ${esc(rows.length)}</button>` : '');
     }
     let portfolios = [], results = [], editing = null, draftFunds = [], me = null, siEmail = '', lastRunInfo = null;
 
@@ -308,15 +322,17 @@ import Layout from '../../layouts/Layout.astro';
                 </table></div>
             </section>`).join('') || '<p class="hint">No portfolios yet — add one with “+ New portfolio”.</p>';
         for (const p of portfolios) {
-            const all = [...(byId.get(p.id) || { rows: [] }).rows].sort(fundSort());
-            // A filter whose category is no longer in the portfolio (fund removed) is dropped.
-            if (catFilter.has(p.id) && !all.some((r) => r.category && r.category.label === catFilter.get(p.id))) catFilter.delete(p.id);
-            const active = catFilter.get(p.id) || '';
-            const rows = active ? all.filter((r) => r.category && r.category.label === active) : all;
-            document.querySelector(`[data-catsum="${CSS.escape(p.id)}"]`).innerHTML = categorySummary(all, p.id, active);
+            // Tags live on the saved portfolio; the status rows carry NAVs and categories.
+            const tagsOf = new Map(p.funds.map((f) => [String(f.schemeCode), f.tags || []]));
+            const all = [...(byId.get(p.id) || { rows: [] }).rows].map((r) => ({ ...r, tags: tagsOf.get(String(r.schemeCode)) || [] })).sort(fundSort());
+            // A filter that no longer matches any fund (fund or tag removed) is dropped.
+            if (fundFilter.has(p.id) && !all.some((r) => filterMatches(fundFilter.get(p.id), r))) fundFilter.delete(p.id);
+            const active = fundFilter.get(p.id) || null;
+            const rows = active ? all.filter((r) => filterMatches(active, r)) : all;
+            document.querySelector(`[data-catsum="${CSS.escape(p.id)}"]`).innerHTML = fundSummary(all, p.id, active);
             document.querySelector(`[data-rows="${CSS.escape(p.id)}"] tbody`).innerHTML = rows.map((r) => `
                 <tr>
-                    <td>${esc(r.schemeName)}<div class="small">${esc(r.schemeCode)} ${r.error ? '' : catBadge(r.category)}</div></td>
+                    <td>${esc(r.schemeName)}<div class="small">${esc(r.schemeCode)} ${r.error || !r.category ? '' : filterChip(p.id, 'cat', r.category.label, catBadge(r.category), active)}${r.tags.map((t) => filterChip(p.id, 'tag', t, tagBadge(t), active)).join('')}</div></td>
                     <td class="num">${esc(r.error ? '—' : r.latestNav)}<div class="small">${esc(r.latestDate || '')}</div></td>
                     <td class="num">${esc(r.error ? '—' : r.peakNav)}<div class="small">${esc(r.peakDate || '')}</div></td>
                     <td class="num ${esc(r.stepPct > 0 ? 'down' : '')}">${esc(r.error ? '—' : fmtPct(r.drawdownPct))}</td>
@@ -334,7 +350,10 @@ import Layout from '../../layouts/Layout.astro';
         editing = p ? p.id : null;
         // Categories already loaded with the NAVs; anything missing is looked up.
         const known = new Map(results.flatMap((x) => x.rows).filter((r) => !r.error).map((r) => [String(r.schemeCode), r.category]));
-        draftFunds = p ? p.funds.map((f) => ({ schemeCode: f.schemeCode, schemeName: f.schemeName, category: known.get(String(f.schemeCode)) })) : [];
+        draftFunds = p ? p.funds.map((f) => ({ schemeCode: f.schemeCode, schemeName: f.schemeName, tags: [...(f.tags || [])], category: known.get(String(f.schemeCode)) })) : [];
+        // Suggest tags already used in any of your portfolios.
+        const used = [...new Set(portfolios.flatMap((x) => x.funds.flatMap((f) => f.tags || [])))].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+        $('tagSuggest').innerHTML = used.map((t) => `<option value="${esc(t)}"></option>`).join('');
         draftFunds.sort(fundSort());
         draftFunds.filter((f) => f.category === undefined).forEach(lookupCategory);
         $('editorTitle').textContent = p ? `Edit “${p.name}”` : 'New portfolio';
@@ -350,7 +369,8 @@ import Layout from '../../layouts/Layout.astro';
     function renderDraft() {
         $('fundTable').querySelector('tbody').innerHTML = draftFunds.map((f, i) => `
             <tr>
-                <td>${esc(f.schemeName)}<div class="small">${esc(f.schemeCode)} ${catBadge(f.category)}</div></td>
+                <td>${esc(f.schemeName)}<div class="small">${esc(f.schemeCode)} ${catBadge(f.category)}</div>
+                    <div class="tagedit">${(f.tags || []).map((t, j) => `<span class="tag">#${esc(t)}<button type="button" class="untag" data-untag="${i}" data-tagidx="${j}" aria-label="Remove tag ${esc(t)}" title="Remove tag">×</button></span>`).join('')}<input class="taginput" data-tagfor="${i}" list="tagSuggest" maxlength="24" placeholder="+ tag" aria-label="Add a tag to ${esc(f.schemeName)}"></div></td>
                 <td class="num"><button class="btn sm danger" data-remove="${i}">Remove</button></td>
             </tr>`).join('') || '<tr><td colspan="2" class="small">No funds yet — search above.</td></tr>';
     }
@@ -402,7 +422,7 @@ import Layout from '../../layouts/Layout.astro';
         const li = e.target.closest('[data-code]');
         if (!li) return;
         if (!draftFunds.some((f) => String(f.schemeCode) === li.dataset.code)) {
-            const f = { schemeCode: li.dataset.code, schemeName: li.dataset.name, category: undefined };
+            const f = { schemeCode: li.dataset.code, schemeName: li.dataset.name, tags: [], category: undefined };
             draftFunds.push(f);
             draftFunds.sort(fundSort());
             lookupCategory(f);
@@ -413,10 +433,54 @@ import Layout from '../../layouts/Layout.astro';
     $('fundTable').addEventListener('click', (e) => {
         const i = e.target.dataset.remove;
         if (i !== undefined) { draftFunds.splice(+i, 1); renderDraft(); }
+        const u = e.target.closest('[data-untag]');
+        if (u) {
+            const f = draftFunds[+u.dataset.untag];
+            f.tags.splice(+u.dataset.tagidx, 1);
+            renderDraft();
+            focusTagInput(f);
+        }
     });
+    // Tags: type and press Enter or comma (or leave the box); same rules as the server.
+    const TAG_MAX = 24, TAGS_PER_FUND = 8;
+    function addTags(f, text) {
+        f.tags = f.tags || [];
+        for (const raw of text.split(',')) {
+            const typed = raw.replace(/\s+/g, ' ').trim().slice(0, TAG_MAX);
+            // Reuse the spelling of a tag already in use, so "sip" and "SIP" stay one tag.
+            const t = knownTags().find((x) => x.toLowerCase() === typed.toLowerCase()) || typed;
+            if (!t || f.tags.some((x) => x.toLowerCase() === t.toLowerCase())) continue;
+            if (f.tags.length >= TAGS_PER_FUND) { setMsg($('editorMsg'), `At most ${TAGS_PER_FUND} tags per fund.`, 'err'); break; }
+            f.tags.push(t);
+        }
+    }
+    const knownTags = () => [...[...$('tagSuggest').options].map((o) => o.value), ...draftFunds.flatMap((x) => x.tags || [])];
+    function focusTagInput(f) {
+        const el = $('fundTable').querySelector(`[data-tagfor="${draftFunds.indexOf(f)}"]`);
+        if (el) el.focus();
+    }
+    function commitTagInput(el, refocus) {
+        const f = draftFunds[+el.dataset.tagfor];
+        if (!f || !el.value.trim()) return;
+        addTags(f, el.value);
+        el.value = '';
+        renderDraft();
+        if (refocus) focusTagInput(f);
+    }
+    $('fundTable').addEventListener('keydown', (e) => {
+        if (!e.target.matches('[data-tagfor]')) return;
+        if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); commitTagInput(e.target, true); }
+        else if (e.key === 'Backspace' && !e.target.value) {
+            const f = draftFunds[+e.target.dataset.tagfor];
+            if (f && f.tags && f.tags.length) { f.tags.pop(); renderDraft(); focusTagInput(f); }
+        }
+    });
+    // Picking a suggestion from the list fires "change" without a key press.
+    $('fundTable').addEventListener('change', (e) => { if (e.target.matches('[data-tagfor]')) commitTagInput(e.target, true); });
+    $('fundTable').addEventListener('focusout', (e) => { if (e.target.matches('[data-tagfor]')) commitTagInput(e.target, false); });
 
     $('saveBtn').addEventListener('click', async () => {
-        const body = { id: editing || undefined, name: $('pName').value, thresholdPct: $('pStep').value, reboundAlerts: $('pRebound').checked, funds: draftFunds.map((f) => ({ schemeCode: f.schemeCode, schemeName: f.schemeName })) };
+        const body = { id: editing || undefined, name: $('pName').value, thresholdPct: $('pStep').value, reboundAlerts: $('pRebound').checked, funds: draftFunds.map((f) => ({ schemeCode: f.schemeCode, schemeName: f.schemeName, tags: f.tags || [] })) };
         setMsg($('editorMsg'), 'Saving…');
         try {
             await api('portfolios', { method: 'POST', body: JSON.stringify(body) });
@@ -449,9 +513,10 @@ import Layout from '../../layouts/Layout.astro';
     $('portfolios').addEventListener('click', async (e) => {
         const b = e.target.closest('button');
         if (!b) return;
-        if (b.dataset.catfilter !== undefined) {
-            const pid = b.dataset.catfilter, cat = b.dataset.cat;
-            if (!cat || catFilter.get(pid) === cat) catFilter.delete(pid); else catFilter.set(pid, cat);
+        if (b.dataset.filter !== undefined) {
+            const pid = b.dataset.filter, cur = fundFilter.get(pid);
+            const next = { kind: b.dataset.kind, value: b.dataset.value };
+            if (!next.kind || (cur && cur.kind === next.kind && cur.value === next.value)) fundFilter.delete(pid); else fundFilter.set(pid, next);
             render(lastRunInfo);
             return;
         }
@@ -542,6 +607,13 @@ label.check input { width: 16px; height: 16px; padding: 0; accent-color: #2563eb
 .chip:hover { border-color: #475569; }
 .chip.on { border-color: #60a5fa; background: rgba(96,165,250,0.12); }
 .btn.clearcat { padding: 2px 9px; font-size: 0.7rem; }
+.tag { display: inline-flex; align-items: center; font-size: 0.68rem; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: rgba(245,158,11,0.16); color: #fcd34d; white-space: nowrap; }
+.sumsep { width: 1px; height: 16px; background: #334155; margin: 0 4px; }
+td .chip { margin-left: 2px; padding: 0 2px; vertical-align: middle; }
+.tagedit { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 5px; }
+.untag { background: none; border: 0; color: inherit; cursor: pointer; padding: 0 0 0 4px; font-size: 0.8rem; line-height: 1; opacity: 0.7; }
+.untag:hover { opacity: 1; }
+input.taginput { width: 110px; padding: 2px 8px; font-size: 0.72rem; border-radius: 999px; }
 .search { position: relative; margin-bottom: 10px; }
 .search input { width: 100%; }
 #searchResults { list-style: none; position: absolute; left: 0; right: 0; top: 100%; z-index: 10; background: #0f172a; border: 1px solid #334155; border-radius: 8px; max-height: 280px; overflow-y: auto; margin-top: 4px; }
