@@ -11,7 +11,7 @@ import Layout from '../../layouts/Layout.astro';
 <div class="page">
     <header class="page-hdr">
         <h1>MF Drawdown Alerts</h1>
-        <p class="sub">Emails you when a fund's NAV falls a set step (5% by default) below its 52-week high, and again at each further step. Checked daily at 09:00 IST with AMFI NAVs from mfapi.in.</p>
+        <p class="sub">Emails you when a fund's NAV falls a set step (5% by default) below its 52-week high, and again at each further step — and, if you turn it on, as it climbs back each step off its low. Checked daily at 09:00 IST with AMFI NAVs from mfapi.in.</p>
     </header>
 
     <section id="signin" class="card" hidden>
@@ -71,14 +71,16 @@ import Layout from '../../layouts/Layout.astro';
                 <label>Name<input id="pName" type="text" maxlength="80" placeholder="e.g. My holdings"></label>
                 <label>Alert step (%)<input id="pStep" type="number" min="1" max="50" step="0.5" value="5"></label>
             </div>
+            <label class="check"><input id="pRebound" type="checkbox"> Also alert on rebounds — after a fall alert, email as the fund climbs +step, +2×step… above its lowest NAV since that alert</label>
             <div class="label" style="margin-top:14px;">Funds</div>
-            <p class="hint">Search by name and pick the exact plan (Direct/Regular, Growth/IDCW), or type its AMFI scheme code. Funds are sometimes renamed — e.g. ICICI Value Discovery is now “ICICI Prudential Value Fund”. Units are optional — they only add the holding value to emails.</p>
+            <p class="hint">Search by name and pick the exact plan (Direct/Regular, Growth/IDCW), or type its AMFI scheme code. Funds are sometimes renamed — e.g. ICICI Value Discovery is now “ICICI Prudential Value Fund”. Funds are listed by AMC, A→Z.</p>
+            <p class="note">Use scheme code of the fund if you don't find it while typing the name of the fund.</p>
             <div class="search">
                 <input id="fundSearch" type="text" placeholder="Fund name (e.g. parag parikh flexi direct growth) or scheme code (e.g. 120323)" autocomplete="off">
                 <ul id="searchResults" hidden></ul>
             </div>
             <table class="tbl" id="fundTable">
-                <thead><tr><th>Fund</th><th class="num">Units</th><th></th></tr></thead>
+                <thead><tr><th>Fund</th><th></th></tr></thead>
                 <tbody></tbody>
             </table>
             <div class="row end">
@@ -98,7 +100,7 @@ import Layout from '../../layouts/Layout.astro';
     const $ = (id) => document.getElementById(id);
     const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const fmtPct = (n) => (n > 0 ? '-' : '') + Math.abs(n).toFixed(2) + '%';
-    const fmtInr = (n) => '₹' + Math.round(n).toLocaleString('en-IN');
+    const byName = (a, b) => a.schemeName.localeCompare(b.schemeName, 'en', { sensitivity: 'base', numeric: true }) || String(a.schemeCode).localeCompare(String(b.schemeCode));
     let portfolios = [], results = [], editing = null, draftFunds = [], me = null, siEmail = '';
 
     function setMsg(el, text, kind) { el.textContent = text || ''; el.className = 'msg' + (kind ? ' ' + kind : ''); }
@@ -228,6 +230,13 @@ import Layout from '../../layouts/Layout.astro';
         if (r.stepPct > 0) return `<span class="pill bad">past -${esc(r.stepPct)}%</span><div class="small">emailed at -${esc(r.alertedStepPct)}% · next at -${esc(r.alertedStepPct + step)}%</div>`;
         return `<span class="pill ok">OK</span><div class="small">alert at -${esc(step)}%</div>`;
     }
+    function reboundCell(r, p) {
+        if (r.error || r.troughNav == null) return '<span class="small">—</span>';
+        const up = `<span class="up">+${esc(r.reboundPct.toFixed(2))}%</span><div class="small">from ${esc(r.troughNav)} on ${esc(r.troughDate)}</div>`;
+        if (!p.reboundAlerts) return up;
+        if (r.reboundStepPct > r.reboundAlertedStepPct) return up + `<div class="small">+${esc(r.reboundStepPct)}% email goes out at the next check</div>`;
+        return up + `<div class="small">${esc(r.reboundAlertedStepPct ? `emailed at +${r.reboundAlertedStepPct}% · ` : '')}next at +${esc(r.reboundAlertedStepPct + p.thresholdPct)}%</div>`;
+    }
 
     function render(lastRun) {
         const byId = new Map(results.map((r) => [r.id, r]));
@@ -236,7 +245,7 @@ import Layout from '../../layouts/Layout.astro';
                 <div class="row between">
                     <div>
                         <div class="pname">${esc(p.name)}</div>
-                        <div class="small">alerts to ${esc(p.owner)} · step ${esc(p.thresholdPct)}%</div>
+                        <div class="small">alerts to ${esc(p.owner)} · step ${esc(p.thresholdPct)}% · rebound alerts ${p.reboundAlerts ? 'on' : 'off'}</div>
                     </div>
                     <div class="row">
                         <button class="btn sm" data-edit="${esc(p.id)}">Edit</button>
@@ -245,12 +254,12 @@ import Layout from '../../layouts/Layout.astro';
                     </div>
                 </div>
                 <div class="scroll"><table class="tbl" data-rows="${esc(p.id)}">
-                    <thead><tr><th>Fund</th><th class="num">Latest NAV</th><th class="num">52-week high</th><th class="num">Down</th><th>Status</th><th class="num">Value</th></tr></thead>
+                    <thead><tr><th>Fund</th><th class="num">Latest NAV</th><th class="num">52-week high</th><th class="num">Down</th><th>Status</th><th class="num">Up from low</th></tr></thead>
                     <tbody></tbody>
                 </table></div>
             </section>`).join('') || '<p class="hint">No portfolios yet — add one with “+ New portfolio”.</p>';
         for (const p of portfolios) {
-            const rows = (byId.get(p.id) || { rows: [] }).rows;
+            const rows = [...(byId.get(p.id) || { rows: [] }).rows].sort(byName);
             document.querySelector(`[data-rows="${CSS.escape(p.id)}"] tbody`).innerHTML = rows.map((r) => `
                 <tr>
                     <td>${esc(r.schemeName)}<div class="small">${esc(r.schemeCode)}</div></td>
@@ -258,7 +267,7 @@ import Layout from '../../layouts/Layout.astro';
                     <td class="num">${esc(r.error ? '—' : r.peakNav)}<div class="small">${esc(r.peakDate || '')}</div></td>
                     <td class="num ${esc(r.stepPct > 0 ? 'down' : '')}">${esc(r.error ? '—' : fmtPct(r.drawdownPct))}</td>
                     <td>${statusCell(r, p.thresholdPct)}</td>
-                    <td class="num">${esc(r.value ? fmtInr(r.value) : '—')}</td>
+                    <td class="num">${reboundCell(r, p)}</td>
                 </tr>`).join('');
         }
         $('lastRun').textContent = lastRun
@@ -268,10 +277,11 @@ import Layout from '../../layouts/Layout.astro';
 
     function openEditor(p) {
         editing = p ? p.id : null;
-        draftFunds = p ? p.funds.map((f) => ({ ...f })) : [];
+        draftFunds = p ? p.funds.map((f) => ({ schemeCode: f.schemeCode, schemeName: f.schemeName })).sort(byName) : [];
         $('editorTitle').textContent = p ? `Edit “${p.name}”` : 'New portfolio';
         $('pName').value = p ? p.name : '';
         $('pStep').value = p ? p.thresholdPct : 5;
+        $('pRebound').checked = !!(p && p.reboundAlerts);
         $('fundSearch').value = ''; $('searchResults').hidden = true;
         setMsg($('editorMsg'), '');
         renderDraft();
@@ -282,9 +292,8 @@ import Layout from '../../layouts/Layout.astro';
         $('fundTable').querySelector('tbody').innerHTML = draftFunds.map((f, i) => `
             <tr>
                 <td>${esc(f.schemeName)}<div class="small">${esc(f.schemeCode)}</div></td>
-                <td class="num"><input class="units" data-units="${i}" type="number" min="0" step="any" value="${esc(f.units ?? '')}" placeholder="optional"></td>
-                <td><button class="btn sm danger" data-remove="${i}">Remove</button></td>
-            </tr>`).join('') || '<tr><td colspan="3" class="small">No funds yet — search above.</td></tr>';
+                <td class="num"><button class="btn sm danger" data-remove="${i}">Remove</button></td>
+            </tr>`).join('') || '<tr><td colspan="2" class="small">No funds yet — search above.</td></tr>';
     }
 
     // mfapi.in's search can be slow or not answer at all, so show progress, give
@@ -323,13 +332,12 @@ import Layout from '../../layouts/Layout.astro';
     $('searchResults').addEventListener('click', (e) => {
         const li = e.target.closest('[data-code]');
         if (!li) return;
-        if (!draftFunds.some((f) => String(f.schemeCode) === li.dataset.code)) draftFunds.push({ schemeCode: li.dataset.code, schemeName: li.dataset.name, units: null });
+        if (!draftFunds.some((f) => String(f.schemeCode) === li.dataset.code)) {
+            draftFunds.push({ schemeCode: li.dataset.code, schemeName: li.dataset.name });
+            draftFunds.sort(byName);
+        }
         $('searchResults').hidden = true; $('fundSearch').value = '';
         renderDraft();
-    });
-    $('fundTable').addEventListener('input', (e) => {
-        const i = e.target.dataset.units;
-        if (i !== undefined) draftFunds[+i].units = e.target.value === '' ? null : Number(e.target.value);
     });
     $('fundTable').addEventListener('click', (e) => {
         const i = e.target.dataset.remove;
@@ -337,7 +345,7 @@ import Layout from '../../layouts/Layout.astro';
     });
 
     $('saveBtn').addEventListener('click', async () => {
-        const body = { id: editing || undefined, name: $('pName').value, thresholdPct: $('pStep').value, funds: draftFunds };
+        const body = { id: editing || undefined, name: $('pName').value, thresholdPct: $('pStep').value, reboundAlerts: $('pRebound').checked, funds: draftFunds };
         setMsg($('editorMsg'), 'Saving…');
         try {
             await api('portfolios', { method: 'POST', body: JSON.stringify(body) });
@@ -429,7 +437,10 @@ input:focus { outline: none; border-color: #60a5fa; }
 .pill { display: inline-block; font-size: 0.7rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
 .pill.ok { background: rgba(34,197,94,0.15); color: #86efac; }
 .pill.bad { background: rgba(239,68,68,0.15); color: #fca5a5; }
-.units { width: 120px; text-align: right; }
+.note { font-size: 0.8rem; color: #fde68a; background: rgba(234,179,8,0.1); border: 1px solid rgba(234,179,8,0.3); border-radius: 8px; padding: 7px 11px; margin-bottom: 12px; }
+label.check { flex-direction: row; align-items: center; gap: 8px; margin-top: 12px; cursor: pointer; }
+label.check input { width: 16px; height: 16px; padding: 0; accent-color: #2563eb; }
+.up { color: #86efac; font-weight: 700; }
 .search { position: relative; margin-bottom: 10px; }
 .search input { width: 100%; }
 #searchResults { list-style: none; position: absolute; left: 0; right: 0; top: 100%; z-index: 10; background: #0f172a; border: 1px solid #334155; border-radius: 8px; max-height: 280px; overflow-y: auto; margin-top: 4px; }

@@ -6,13 +6,20 @@
 // (5% by default): at -5%, again at -10%, -15%…; a fund that recovers to less
 // than one step down re-arms. NAVs come from mfapi.in (AMFI data).
 //
+// Rebound alerts (opt-in per portfolio, `reboundAlerts`): after a drawdown
+// alert, the lowest NAV since that alert is the trough, and alerts fire as the
+// fund climbs +5%, +10%… above it (same step). A new lower trough starts the
+// steps again; the dip is over once the fund is back at its 52-week high.
+//
 // Each portfolio belongs to a signed-in user (auth.js) and alerts go only to
 // that owner's address, sent from Gmail (mail.js). Owners whose access is
 // revoked stop getting alerts.
 //
 // KV layout (binding MF_KV):
-//   portfolios  [{ id, owner, name, thresholdPct, funds: [{ schemeCode, schemeName, units? }] }]
-//   state       { [portfolioId]: { [schemeCode]: { alertedStepPct, drawdownPct, peakNav, peakDate, latestDate, alertedAt } } }
+//   portfolios  [{ id, owner, name, thresholdPct, reboundAlerts, funds: [{ schemeCode, schemeName }] }]
+//               (funds sorted by name, which starts with the AMC, so they group by AMC)
+//   state       { [portfolioId]: { [schemeCode]: { alertedStepPct, drawdownPct, peakNav, peakDate, latestDate, alertedAt,
+//                                                  dipFrom, troughNav, troughDate, reboundAlertedStepPct } } }
 //   lastRun     summary of the most recent scheduled or manual run
 
 import { getAccess, hasAccess } from './auth.js';
@@ -51,8 +58,26 @@ export function drawdownFromHistory(history, lookbackDays = LOOKBACK_DAYS) {
     peakNav: peak.nav, peakDate: peak.date,
     drawdownPct: (peak.nav - latest.nav) / peak.nav * 100,
     windowStart: points.filter((p) => p.t >= from).at(-1).date,
+    points, // newest first; used for rebound troughs, not sent to the browser
   };
 }
+
+// The lowest NAV on or after the NAV date `fromDate` (dd-mm-yyyy); the most
+// recent one wins a tie. null when there are no points that recent.
+export function lowestSince(points, fromDate) {
+  const from = parseNavDate(fromDate);
+  let low = null;
+  for (const p of points || []) {
+    if (p.t < from) break;
+    if (!low || p.nav < low.nav) low = p;
+  }
+  return low && { nav: low.nav, date: low.date };
+}
+
+const navDate = (t) => {
+  const d = new Date(t);
+  return `${String(d.getUTCDate()).padStart(2, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${d.getUTCFullYear()}`;
+};
 
 // 0 below one threshold step; 1 at ≥1 step (e.g. -5%), 2 at ≥2 steps (-10%)…
 // The epsilon keeps an exact -10.000% from flooring to step 1 through float error.
@@ -63,34 +88,61 @@ export function alertLevel(drawdownPct, thresholdPct) {
 
 // navInfo: { [schemeCode]: drawdownFromHistory() result | { error } }.
 // prevState: this portfolio's slice of the `state` key.
+// Each alert row has kind 'drop' (fell past a step below the 52-week high) or
+// 'rebound' (climbed a step above the trough since the last drop alert).
 export function evaluatePortfolio(portfolio, navInfo, prevState = {}, now = new Date()) {
   const threshold = portfolio.thresholdPct || DEFAULT_THRESHOLD;
   const rows = [], alerts = [], nextState = {};
   for (const fund of portfolio.funds) {
     const code = String(fund.schemeCode);
-    const info = navInfo[code];
+    const base = { schemeCode: fund.schemeCode, schemeName: fund.schemeName };
+    const result = navInfo[code];
     const prev = prevState[code];
-    if (!info || info.error) {
-      rows.push({ ...fund, error: (info && info.error) || 'no NAV data' });
+    if (!result || result.error) {
+      rows.push({ ...base, error: (result && result.error) || 'no NAV data' });
       if (prev) nextState[code] = prev; // unknown today: keep what we knew
       continue;
     }
+    const { points, ...info } = result;
     // Steps are kept as percentages so changing the threshold doesn't misread
     // what was already alerted. The deepest step alerted stays until the fund
     // recovers to under one step down; partial recoveries don't re-alert.
     const stepPct = alertLevel(info.drawdownPct, threshold) * threshold;
     const alertedStepPct = prev ? prev.alertedStepPct || 0 : 0;
     const isAlert = stepPct > alertedStepPct;
-    const row = {
-      ...fund, ...info, stepPct, alertedStepPct,
-      value: fund.units ? fund.units * info.latestNav : null,
-    };
+
+    // Rebound: measured from the lowest NAV since the latest drop alert. State
+    // from before rebounds existed has no dipFrom; the day before its alert is close enough.
+    let dipFrom = prev && prev.dipFrom ? prev.dipFrom
+      : prev && prev.alertedStepPct && prev.alertedAt ? navDate(Date.parse(prev.alertedAt) - DAY_MS) : null;
+    if (isAlert) dipFrom = info.latestDate;
+    // Back at its 52-week high: today's rebound still counts, then the dip is over.
+    const dipOver = info.drawdownPct < 1e-9;
+    let rebound = { reboundPct: null, reboundStepPct: 0, reboundAlertedStepPct: 0, troughNav: null, troughDate: null };
+    let isRebound = false;
+    if (dipFrom) {
+      const trough = lowestSince(points, dipFrom) || { nav: info.latestNav, date: info.latestDate };
+      const reboundPct = (info.latestNav - trough.nav) / trough.nav * 100;
+      const reboundStepPct = alertLevel(reboundPct, threshold) * threshold;
+      // A new dip or a new lower trough starts the rebound steps again.
+      const sameTrough = prev && prev.dipFrom === dipFrom && prev.troughDate === trough.date;
+      const reboundAlertedStepPct = sameTrough ? prev.reboundAlertedStepPct || 0 : 0;
+      isRebound = !!portfolio.reboundAlerts && reboundStepPct > reboundAlertedStepPct;
+      rebound = { reboundPct, reboundStepPct, reboundAlertedStepPct, troughNav: trough.nav, troughDate: trough.date };
+    }
+
+    const row = { ...base, ...info, stepPct, alertedStepPct, ...rebound };
     rows.push(row);
-    if (isAlert) alerts.push(row);
+    if (isAlert) alerts.push({ ...row, kind: 'drop' });
+    if (isRebound) alerts.push({ ...row, kind: 'rebound' });
     nextState[code] = {
       alertedStepPct: stepPct === 0 ? 0 : Math.max(stepPct, alertedStepPct),
       drawdownPct: +info.drawdownPct.toFixed(2), peakNav: info.peakNav, peakDate: info.peakDate, latestDate: info.latestDate,
       alertedAt: isAlert ? now.toISOString() : (stepPct ? prev.alertedAt : null),
+      ...(dipOver ? { dipFrom: null, troughNav: null, troughDate: null, reboundAlertedStepPct: 0 } : {
+        dipFrom, troughNav: rebound.troughNav, troughDate: rebound.troughDate,
+        reboundAlertedStepPct: isRebound ? rebound.reboundStepPct : rebound.reboundAlertedStepPct,
+      }),
     };
   }
   return { rows, alerts, nextState };
@@ -99,40 +151,61 @@ export function evaluatePortfolio(portfolio, navInfo, prevState = {}, now = new 
 const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
 const fmtNav = (n) => n.toFixed(4).replace(/0{1,2}$/, '');
-const fmtInr = (n) => '₹' + Math.round(n).toLocaleString('en-IN');
+const TD = 'padding:8px 10px;border-bottom:1px solid #e5e7eb;';
+const TH = 'padding:8px 10px;';
+const navCell = (nav, date) => `<td style="${TD}text-align:right;">${escapeHtml(fmtNav(nav))}<br><span style="color:#6b7280;font-size:12px;">${escapeHtml(date)}</span></td>`;
+function htmlTable(title, heads, rows) {
+  return `<p style="margin:16px 0 6px;font-size:14px;font-weight:700;">${escapeHtml(title)}</p>
+  <table style="border-collapse:collapse;width:100%;font-size:14px;">
+    <thead><tr style="background:#f3f4f6;text-align:left;">${heads.map((h, i) => `<th style="${TH}${i ? 'text-align:right;' : ''}">${h}</th>`).join('')}</tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
 
+// alerts: evaluatePortfolio() alert rows, kind 'drop' or 'rebound'.
 export function renderAlertEmail(portfolio, alerts, siteUrl) {
+  const drops = alerts.filter((a) => a.kind !== 'rebound');
+  const rebounds = alerts.filter((a) => a.kind === 'rebound');
   const n = alerts.length;
-  const worst = Math.max(...alerts.map((a) => a.drawdownPct));
-  const subject = n === 1
-    ? `${alerts[0].schemeName} is ${alerts[0].drawdownPct.toFixed(1)}% below its 52-week high`
-    : `${n} funds in "${portfolio.name}" fell past an alert step (worst: -${worst.toFixed(1)}%)`;
-  const lines = alerts.map((a) =>
-    `• ${a.schemeName}\n  NAV ${fmtNav(a.latestNav)} on ${a.latestDate}, 52-week high ${fmtNav(a.peakNav)} on ${a.peakDate}`
-    + `\n  Down ${a.drawdownPct.toFixed(2)}% (crossed -${a.stepPct}%)${a.value ? `, holding now ${fmtInr(a.value)}` : ''}`);
-  const text = `Portfolio: ${portfolio.name}\n\n${lines.join('\n\n')}\n\n`
-    + `You'll hear again only if a fund falls another ${portfolio.thresholdPct}% step, or recovers and falls back.\n`
-    + `Manage alerts: ${siteUrl}/tools/mf-alerts\n`;
-  const rows = alerts.map((a) => `
+  let subject;
+  if (n === 1 && drops.length) subject = `${drops[0].schemeName} is ${drops[0].drawdownPct.toFixed(1)}% below its 52-week high`;
+  else if (n === 1) subject = `${rebounds[0].schemeName} is up ${rebounds[0].reboundPct.toFixed(1)}% from its recent low`;
+  else if (!rebounds.length) subject = `${n} funds in "${portfolio.name}" fell past an alert step (worst: -${Math.max(...drops.map((a) => a.drawdownPct)).toFixed(1)}%)`;
+  else if (!drops.length) subject = `${n} funds in "${portfolio.name}" rebounded past an alert step (best: +${Math.max(...rebounds.map((a) => a.reboundPct)).toFixed(1)}%)`;
+  else subject = `"${portfolio.name}": ${drops.length} fund${drops.length > 1 ? 's' : ''} fell, ${rebounds.length} rebounded past an alert step`;
+
+  const step = portfolio.thresholdPct;
+  const textParts = [`Portfolio: ${portfolio.name}`];
+  const htmlParts = [];
+  if (drops.length) {
+    textParts.push('Fell past an alert step:\n\n' + drops.map((a) =>
+      `• ${a.schemeName}\n  NAV ${fmtNav(a.latestNav)} on ${a.latestDate}, 52-week high ${fmtNav(a.peakNav)} on ${a.peakDate}`
+      + `\n  Down ${a.drawdownPct.toFixed(2)}% (crossed -${a.stepPct}%)`).join('\n\n'));
+    htmlParts.push(htmlTable('Fell past an alert step', ['Fund', 'Latest NAV', '52-week high', 'Down'], drops.map((a) => `
     <tr>
-      <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;">${escapeHtml(a.schemeName)}</td>
-      <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;text-align:right;">${escapeHtml(fmtNav(a.latestNav))}<br><span style="color:#6b7280;font-size:12px;">${escapeHtml(a.latestDate)}</span></td>
-      <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;text-align:right;">${escapeHtml(fmtNav(a.peakNav))}<br><span style="color:#6b7280;font-size:12px;">${escapeHtml(a.peakDate)}</span></td>
-      <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;text-align:right;color:#b91c1c;font-weight:700;">-${escapeHtml(a.drawdownPct.toFixed(2))}%</td>
-      <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;text-align:right;">${escapeHtml(a.value ? fmtInr(a.value) : '—')}</td>
-    </tr>`).join('');
+      <td style="${TD}">${escapeHtml(a.schemeName)}</td>${navCell(a.latestNav, a.latestDate)}${navCell(a.peakNav, a.peakDate)}
+      <td style="${TD}text-align:right;color:#b91c1c;font-weight:700;">-${escapeHtml(a.drawdownPct.toFixed(2))}%</td>
+    </tr>`).join('')));
+  }
+  if (rebounds.length) {
+    textParts.push('Rebounded from the low since its last fall alert:\n\n' + rebounds.map((a) =>
+      `• ${a.schemeName}\n  NAV ${fmtNav(a.latestNav)} on ${a.latestDate}, low ${fmtNav(a.troughNav)} on ${a.troughDate}`
+      + `\n  Up ${a.reboundPct.toFixed(2)}% (crossed +${a.reboundStepPct}%), still ${a.drawdownPct.toFixed(2)}% below its 52-week high`).join('\n\n'));
+    htmlParts.push(htmlTable('Rebounded from the low since its last fall alert', ['Fund', 'Latest NAV', 'Low since alert', 'Up', 'Below 52-wk high'], rebounds.map((a) => `
+    <tr>
+      <td style="${TD}">${escapeHtml(a.schemeName)}</td>${navCell(a.latestNav, a.latestDate)}${navCell(a.troughNav, a.troughDate)}
+      <td style="${TD}text-align:right;color:#15803d;font-weight:700;">+${escapeHtml(a.reboundPct.toFixed(2))}%</td>
+      <td style="${TD}text-align:right;">-${escapeHtml(a.drawdownPct.toFixed(2))}%</td>
+    </tr>`).join('')));
+  }
+  const footer = `You'll hear again only if a fund falls another ${step}% step, or recovers and falls back`
+    + (portfolio.reboundAlerts ? `, and as it climbs each further ${step}% off its low.` : '.');
+  const text = `${textParts.join('\n\n')}\n\n${footer}\nManage alerts: ${siteUrl}/tools/mf-alerts\n`;
   const html = `<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#111827;max-width:680px;">
   <p style="margin:0 0 4px;font-size:13px;color:#6b7280;">Portfolio</p>
-  <h2 style="margin:0 0 16px;font-size:18px;">${escapeHtml(portfolio.name)}</h2>
-  <table style="border-collapse:collapse;width:100%;font-size:14px;">
-    <thead><tr style="background:#f3f4f6;text-align:left;">
-      <th style="padding:8px 10px;">Fund</th><th style="padding:8px 10px;text-align:right;">Latest NAV</th>
-      <th style="padding:8px 10px;text-align:right;">52-week high</th><th style="padding:8px 10px;text-align:right;">Down</th>
-      <th style="padding:8px 10px;text-align:right;">Holding</th>
-    </tr></thead>
-    <tbody>${rows}</tbody>
-  </table>
-  <p style="font-size:13px;color:#4b5563;margin:16px 0 4px;">You'll hear again only if a fund falls another ${escapeHtml(portfolio.thresholdPct)}% step, or recovers and falls back.</p>
+  <h2 style="margin:0 0 4px;font-size:18px;">${escapeHtml(portfolio.name)}</h2>
+  ${htmlParts.join('\n  ')}
+  <p style="font-size:13px;color:#4b5563;margin:16px 0 4px;">${escapeHtml(footer)}</p>
   <p style="font-size:13px;margin:0;"><a href="${escapeHtml(siteUrl)}/tools/mf-alerts">Manage alerts</a></p>
 </div>`;
   return { subject, text, html };
@@ -140,7 +213,8 @@ export function renderAlertEmail(portfolio, alerts, siteUrl) {
 
 // Normalizes and checks a portfolio from the API. Throws Error with a message
 // fit to show the user. The owner is set by the API from the session, never
-// taken from the request.
+// taken from the request. Funds are sorted by name — names start with the AMC
+// (e.g. "HDFC …", "Parag Parikh …"), so this groups them by AMC, A→Z.
 export function validatePortfolio(input) {
   if (!input || typeof input !== 'object') throw new Error('Expected a portfolio object.');
   const name = String(input.name || '').trim();
@@ -157,13 +231,15 @@ export function validatePortfolio(input) {
     if (seen.has(schemeCode)) throw new Error(`Scheme ${schemeCode} is listed twice.`);
     seen.add(schemeCode);
     const schemeName = String(f.schemeName || '').trim().slice(0, 160) || `Scheme ${schemeCode}`;
-    const units = f.units === undefined || f.units === null || f.units === '' ? null : Number(f.units);
-    if (units !== null && !(units > 0 && units < 1e9)) throw new Error(`Units for ${schemeName} must be a positive number (or left empty).`);
-    return { schemeCode, schemeName, units };
+    return { schemeCode, schemeName };
   });
+  clean.sort(compareFunds);
   const id = input.id && /^[a-z0-9-]{6,40}$/.test(input.id) ? input.id : null;
-  return { id, name, thresholdPct: +thresholdPct.toFixed(2), funds: clean };
+  return { id, name, thresholdPct: +thresholdPct.toFixed(2), reboundAlerts: input.reboundAlerts === true, funds: clean };
 }
+
+export const compareFunds = (a, b) =>
+  a.schemeName.localeCompare(b.schemeName, 'en', { sensitivity: 'base', numeric: true }) || a.schemeCode.localeCompare(b.schemeCode);
 
 // mfapi.in is a free service that occasionally times out, so each fetch has a
 // timeout and up to 3 attempts with a short backoff.
@@ -216,7 +292,10 @@ export async function runChecks(env, { dryRun = false, owner = null, mailer = nu
   const nextState = owner ? { ...state } : {};
   for (const p of portfolios) {
     const { rows, alerts, nextState: ps } = evaluatePortfolio(p, navInfo, state[p.id] || {}, now);
-    const result = { id: p.id, name: p.name, owner: p.owner, rows, alerts: alerts.map((a) => ({ schemeCode: a.schemeCode, schemeName: a.schemeName, drawdownPct: a.drawdownPct, stepPct: a.stepPct })) };
+    const result = {
+      id: p.id, name: p.name, owner: p.owner, rows,
+      alerts: alerts.map((a) => ({ kind: a.kind, schemeCode: a.schemeCode, schemeName: a.schemeName, drawdownPct: a.drawdownPct, stepPct: a.stepPct, reboundPct: a.reboundPct, reboundStepPct: a.reboundStepPct })),
+    };
     nextState[p.id] = ps;
     if (alerts.length && !dryRun) {
       try {

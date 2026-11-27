@@ -114,7 +114,7 @@ export async function handle({ request, env, params, waitUntil }, { mailer, fetc
       if (!p) return json({ error: 'No such portfolio.' }, 404);
       const key = `testEmail:${p.id}`;
       if (await env.MF_KV.get(key)) return json({ error: 'A test email was sent in the last 10 minutes — check your inbox (and spam).' }, 429);
-      const text = `This is a test from MF Alerts for "${p.name}". Real alerts arrive when a fund falls ${p.thresholdPct}% below its 52-week high, and again at each further ${p.thresholdPct}% step.`;
+      const text = `This is a test from MF Alerts for "${p.name}". Real alerts arrive when a fund falls ${p.thresholdPct}% below its 52-week high, and again at each further ${p.thresholdPct}% step${p.reboundAlerts ? `; after a fall alert, also as it climbs each ${p.thresholdPct}% off its low` : ''}.`;
       const r = await mailer({ to: [user], subject: `Test: MF Alerts for "${p.name}"`, text, html: `<p>${text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)}</p>` })
         .catch((err) => ({ error: `Couldn't send: ${err.message}` }));
       if (r.skipped || r.error) return json({ error: r.skipped || r.error }, r.skipped ? 503 : 502);

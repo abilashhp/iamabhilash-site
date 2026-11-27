@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  drawdownFromHistory, alertLevel, evaluatePortfolio, renderAlertEmail, validatePortfolio, runChecks,
+  drawdownFromHistory, alertLevel, evaluatePortfolio, renderAlertEmail, validatePortfolio, runChecks, lowestSince,
 } from '../../mf-alerts/core.js';
 import { fakeKv, fakeMailer } from './fakes.mjs';
 
@@ -76,35 +76,100 @@ test('a fund with no NAV data today keeps its alert state', () => {
   const second = evaluatePortfolio(p, { 1: { error: 'HTTP 502' }, 2: info(1) }, first.nextState);
   assert.equal(second.rows[0].error, 'HTTP 502');
   assert.deepEqual(second.nextState['1'], first.nextState['1']);
-  assert.equal(second.rows[1].value, 990);
+  assert.equal('units' in second.rows[1], false); // units from older saves are ignored
+});
+
+// ---------- Rebounds ----------
+// Runs a fund through daily NAVs (oldest first), one check per day, and lists what was emailed.
+function simulate(p, navsOldestFirst, start = Date.UTC(2026, 0, 1)) {
+  let state = {};
+  const out = [];
+  for (let i = 1; i <= navsOldestFirst.length; i++) {
+    const hist = navsOldestFirst.slice(0, i).map((nav, j) => ({ date: ddmmyyyy(start + j * DAY), nav: String(nav) })).reverse();
+    const { alerts, nextState } = evaluatePortfolio(p, { 1: drawdownFromHistory(hist) }, state);
+    out.push(alerts.map((a) => (a.kind === 'drop' ? `-${a.stepPct}` : `+${a.reboundStepPct}`)).join(',') || '.');
+    state = nextState;
+  }
+  return { out, state };
+}
+
+test('rebound alerts: each step up from the low since the last fall alert, restarting at a new low', () => {
+  const p = { id: 'p1', name: 'P', thresholdPct: 5, reboundAlerts: true, funds: [{ schemeCode: '1', schemeName: 'A' }] };
+  // high, -5%, -10% (low 90), +5.6%, +11%, falls again (re-armed, new alert), new low 85, +5.9%, back at its high (+17.6%)
+  const { out, state } = simulate(p, [100, 95, 90, 95, 99.9, 92, 85, 90, 100]);
+  assert.deepEqual(out, ['.', '-5', '-10', '+5', '+10', '-5', '-15', '+5', '+15']);
+  assert.equal(state['1'].dipFrom, null); // back at its high: the dip is over
+  // Once over, a rise doesn't alert until there's a new fall alert.
+  assert.deepEqual(simulate(p, [100, 94, 100, 110, 120]).out, ['.', '-5', '+5', '.', '.']);
+});
+
+test('rebounds are tracked but not emailed when the portfolio has them off', () => {
+  const p = { id: 'p1', name: 'P', thresholdPct: 5, funds: [{ schemeCode: '1', schemeName: 'A' }] };
+  const { out, state } = simulate(p, [100, 90, 95]);
+  assert.deepEqual(out, ['.', '-10', '.']);
+  assert.equal(state['1'].troughNav, 90);
+  assert.equal(state['1'].reboundAlertedStepPct, 0);
+});
+
+test('state saved before rebounds existed measures from the low since its alert', () => {
+  const p = { id: 'p1', name: 'P', thresholdPct: 5, reboundAlerts: true, funds: [{ schemeCode: '1', schemeName: 'A' }] };
+  const start = Date.UTC(2026, 0, 1);
+  const hist = [100, 80, 90, 85, 95].map((nav, j) => ({ date: ddmmyyyy(start + j * DAY), nav: String(nav) })).reverse();
+  const prev = { 1: { alertedStepPct: 20, alertedAt: new Date(start + 2 * DAY + 3600000).toISOString() } };
+  const { alerts } = evaluatePortfolio(p, { 1: drawdownFromHistory(hist) }, prev);
+  // From the day before the alert (day 1, NAV 80): +18.75% → +15% step.
+  assert.deepEqual(alerts.map((a) => [a.kind, a.reboundStepPct, a.troughNav]), [['rebound', 15, 80]]);
+  assert.equal(lowestSince(drawdownFromHistory(hist).points, ddmmyyyy(start + 3 * DAY)).nav, 85);
 });
 
 // ---------- Email ----------
 test('alert email escapes names and summarizes the alerts', () => {
   const p = { name: 'Mine <b>', thresholdPct: 5 };
-  const a = { schemeName: 'Fund & Co <script>', latestNav: 90.12345, latestDate: '30-10-2026', peakNav: 100, peakDate: '01-06-2026', drawdownPct: 9.876, stepPct: 5, value: 12345.6 };
+  const a = { kind: 'drop', schemeName: 'Fund & Co <script>', latestNav: 90.12345, latestDate: '30-10-2026', peakNav: 100, peakDate: '01-06-2026', drawdownPct: 9.876, stepPct: 5 };
   const one = renderAlertEmail(p, [a], 'https://www.iamabhilash.in');
   assert.equal(one.subject, 'Fund & Co <script> is 9.9% below its 52-week high');
   assert.ok(!one.html.includes('<script>') && !one.html.includes('Mine <b>'));
   assert.ok(one.html.includes('Fund &amp; Co &lt;script&gt;'));
-  assert.match(one.text, /Down 9\.88% \(crossed -5%\), holding now ₹12,346/);
+  assert.match(one.text, /Down 9\.88% \(crossed -5%\)\n/);
+  assert.ok(!/holding|Holding|₹/.test(one.text + one.html));
   assert.match(one.text, /https:\/\/www\.iamabhilash\.in\/tools\/mf-alerts/);
-  const two = renderAlertEmail(p, [a, { ...a, drawdownPct: 12.3, stepPct: 10, value: null }], 'https://x');
+  const two = renderAlertEmail(p, [a, { ...a, drawdownPct: 12.3, stepPct: 10 }], 'https://x');
   assert.equal(two.subject, '2 funds in "Mine <b>" fell past an alert step (worst: -12.3%)');
+
+  const r = { ...a, kind: 'rebound', reboundPct: 6.25, reboundStepPct: 5, troughNav: 84.8, troughDate: '20-10-2026' };
+  const up = renderAlertEmail({ ...p, reboundAlerts: true }, [r], 'https://x');
+  assert.equal(up.subject, 'Fund & Co <script> is up 6.3% from its recent low');
+  assert.match(up.text, /low 84\.80 on 20-10-2026\n  Up 6\.25% \(crossed \+5%\), still 9\.88% below its 52-week high/);
+  assert.match(up.text, /as it climbs each further 5% off its low/);
+  const mixed = renderAlertEmail({ ...p, reboundAlerts: true }, [a, r], 'https://x');
+  assert.equal(mixed.subject, '"Mine <b>": 1 fund fell, 1 rebounded past an alert step');
+  assert.ok(mixed.html.includes('Fell past an alert step') && mixed.html.includes('+6.25%'));
 });
 
 // ---------- Validation ----------
 test('portfolio validation normalizes input and explains problems', () => {
   const ok = validatePortfolio({ name: ' Mine ', thresholdPct: '', owner: 'attacker@x.com', funds: [{ schemeCode: 122639, schemeName: 'PPFAS', units: '12.5' }, { schemeCode: '119551' }] });
-  assert.deepEqual(ok, { id: null, name: 'Mine', thresholdPct: 5, funds: [{ schemeCode: '122639', schemeName: 'PPFAS', units: 12.5 }, { schemeCode: '119551', schemeName: 'Scheme 119551', units: null }] });
+  assert.deepEqual(ok, { id: null, name: 'Mine', thresholdPct: 5, reboundAlerts: false, funds: [{ schemeCode: '122639', schemeName: 'PPFAS' }, { schemeCode: '119551', schemeName: 'Scheme 119551' }] });
+  assert.equal(validatePortfolio({ ...ok, reboundAlerts: true }).reboundAlerts, true);
+  assert.equal(validatePortfolio({ ...ok, reboundAlerts: 'yes' }).reboundAlerts, false);
   const base = { name: 'n', funds: [{ schemeCode: '1234' }] };
   assert.throws(() => validatePortfolio({ ...base, name: '' }), /name/);
   assert.throws(() => validatePortfolio({ ...base, thresholdPct: 0.5 }), /between 1% and 50%/);
   assert.throws(() => validatePortfolio({ ...base, funds: [] }), /at least one fund/);
   assert.throws(() => validatePortfolio({ ...base, funds: [{ schemeCode: 'abc' }] }), /AMFI scheme code/);
   assert.throws(() => validatePortfolio({ ...base, funds: [{ schemeCode: '1234' }, { schemeCode: '1234' }] }), /twice/);
-  assert.throws(() => validatePortfolio({ ...base, funds: [{ schemeCode: '1234', units: -1 }] }), /positive number/);
   assert.equal(validatePortfolio({ ...base, id: 'bad id!' }).id, null);
+});
+
+test('saved funds are sorted by name, which groups them by AMC, A→Z', () => {
+  const funds = [
+    { schemeCode: '103', schemeName: 'SBI Small Cap Fund - Direct Growth' },
+    { schemeCode: '101', schemeName: 'axis Bluechip Fund - Direct Growth' },
+    { schemeCode: '104', schemeName: 'HDFC Mid-Cap Opportunities - Direct Growth' },
+    { schemeCode: '102', schemeName: 'Axis ELSS Tax Saver - Direct Growth' },
+    { schemeCode: '105', schemeName: 'HDFC Flexi Cap - Direct Growth' },
+  ];
+  assert.deepEqual(validatePortfolio({ name: 'n', funds }).funds.map((f) => f.schemeCode), ['101', '102', '105', '104', '103']);
 });
 
 // ---------- Full run against fakes ----------
