@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  drawdownFromHistory, alertLevel, evaluatePortfolio, renderAlertEmail, validatePortfolio, runChecks, lowestSince,
+  drawdownFromHistory, alertLevel, evaluatePortfolio, renderAlertEmail, validatePortfolio, runChecks, lowestSince, fundCategory,
 } from '../../mf-alerts/core.js';
 import { fakeKv, fakeMailer } from './fakes.mjs';
 
@@ -272,3 +272,37 @@ test('without a mailer nothing is sent and alerts stay pending', async () => {
   assert.deepEqual(JSON.parse(kv.store.get('state')), { p1: {} });
 });
 
+
+// ---------- Fund category (AMFI / SEBI) ----------
+test('scheme categories become a short label and a kind', () => {
+  const c = (raw) => { const x = fundCategory(raw); return x && [x.label, x.asset, x.kind]; };
+  assert.deepEqual(c('Equity Scheme - Value Fund'), ['Value', 'Equity', 'style']);
+  assert.deepEqual(c('Equity Schemes - Contra Fund'), ['Contra', 'Equity', 'style']);
+  assert.deepEqual(c('Equity Scheme - Large & Mid Cap Fund'), ['Large & Mid Cap', 'Equity', 'cap']);
+  assert.deepEqual(c('Equity Scheme - Small Cap Fund'), ['Small Cap', 'Equity', 'cap']);
+  assert.deepEqual(c('Equity Scheme - Flexi Cap Fund'), ['Flexi Cap', 'Equity', 'cap']);
+  assert.deepEqual(c('Equity Scheme - Dividend Yield Fund'), ['Dividend Yield', 'Equity', 'style']);
+  assert.deepEqual(c('Equity Scheme - ELSS'), ['ELSS', 'Equity', 'equity']);
+  assert.deepEqual(c('Equity Scheme - Sectoral/ Thematic'), ['Sectoral/ Thematic', 'Equity', 'equity']);
+  assert.deepEqual(c('Hybrid Scheme - Balanced Advantage'), ['Balanced Advantage', 'Hybrid', 'other']);
+  assert.deepEqual(c('Other Scheme - Index Funds'), ['Index', 'Other', 'other']);
+  assert.deepEqual(c('Income'), ['Income', '', 'other']);
+  assert.equal(fundCategory(''), null);
+  assert.equal(fundCategory(undefined), null);
+  assert.equal(fundCategory('Equity Scheme - Value Fund').full, 'Equity Scheme - Value Fund');
+});
+
+test('a run attaches each fund\'s category from the NAV source; emails show it', async () => {
+  const kv = fakeKv({ portfolios: [PORTFOLIOS[0]], access: ACCESS });
+  const impl = async (url) => {
+    const code = url.split('/').pop();
+    const meta = code === '111' ? { scheme_category: 'Equity Schemes - Contra Fund' } : undefined;
+    return new Response(JSON.stringify({ meta, data: history(code === '111' ? [93, 100] : [100]) }));
+  };
+  const { mailer, sent } = fakeMailer();
+  const { results } = await runChecks(ENV(kv), { fetchImpl: impl, fetchOpts: FAST, mailer });
+  assert.equal(results[0].rows[0].category.label, 'Contra');
+  assert.equal(results[0].rows[1].category, null); // no meta: unknown, not guessed
+  assert.match(sent[0].text, /• Falling Fund \(Contra\)\n/);
+  assert.match(sent[0].html, />Contra</);
+});

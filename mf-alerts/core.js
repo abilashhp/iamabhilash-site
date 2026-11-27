@@ -162,6 +162,9 @@ function htmlTable(title, heads, rows) {
   </table>`;
 }
 
+const catText = (a) => (a.category ? ` (${a.category.label})` : '');
+const catHtml = (a) => (a.category ? `<br><span style="color:#6b7280;font-size:12px;">${escapeHtml(a.category.label)}</span>` : '');
+
 // alerts: evaluatePortfolio() alert rows, kind 'drop' or 'rebound'.
 export function renderAlertEmail(portfolio, alerts, siteUrl) {
   const drops = alerts.filter((a) => a.kind !== 'rebound');
@@ -179,21 +182,21 @@ export function renderAlertEmail(portfolio, alerts, siteUrl) {
   const htmlParts = [];
   if (drops.length) {
     textParts.push('Fell past an alert step:\n\n' + drops.map((a) =>
-      `• ${a.schemeName}\n  NAV ${fmtNav(a.latestNav)} on ${a.latestDate}, 52-week high ${fmtNav(a.peakNav)} on ${a.peakDate}`
+      `• ${a.schemeName}${catText(a)}\n  NAV ${fmtNav(a.latestNav)} on ${a.latestDate}, 52-week high ${fmtNav(a.peakNav)} on ${a.peakDate}`
       + `\n  Down ${a.drawdownPct.toFixed(2)}% (crossed -${a.stepPct}%)`).join('\n\n'));
     htmlParts.push(htmlTable('Fell past an alert step', ['Fund', 'Latest NAV', '52-week high', 'Down'], drops.map((a) => `
     <tr>
-      <td style="${TD}">${escapeHtml(a.schemeName)}</td>${navCell(a.latestNav, a.latestDate)}${navCell(a.peakNav, a.peakDate)}
+      <td style="${TD}">${escapeHtml(a.schemeName)}${catHtml(a)}</td>${navCell(a.latestNav, a.latestDate)}${navCell(a.peakNav, a.peakDate)}
       <td style="${TD}text-align:right;color:#b91c1c;font-weight:700;">-${escapeHtml(a.drawdownPct.toFixed(2))}%</td>
     </tr>`).join('')));
   }
   if (rebounds.length) {
     textParts.push('Rebounded from the low since its last fall alert:\n\n' + rebounds.map((a) =>
-      `• ${a.schemeName}\n  NAV ${fmtNav(a.latestNav)} on ${a.latestDate}, low ${fmtNav(a.troughNav)} on ${a.troughDate}`
+      `• ${a.schemeName}${catText(a)}\n  NAV ${fmtNav(a.latestNav)} on ${a.latestDate}, low ${fmtNav(a.troughNav)} on ${a.troughDate}`
       + `\n  Up ${a.reboundPct.toFixed(2)}% (crossed +${a.reboundStepPct}%), still ${a.drawdownPct.toFixed(2)}% below its 52-week high`).join('\n\n'));
     htmlParts.push(htmlTable('Rebounded from the low since its last fall alert', ['Fund', 'Latest NAV', 'Low since alert', 'Up', 'Below 52-wk high'], rebounds.map((a) => `
     <tr>
-      <td style="${TD}">${escapeHtml(a.schemeName)}</td>${navCell(a.latestNav, a.latestDate)}${navCell(a.troughNav, a.troughDate)}
+      <td style="${TD}">${escapeHtml(a.schemeName)}${catHtml(a)}</td>${navCell(a.latestNav, a.latestDate)}${navCell(a.troughNav, a.troughDate)}
       <td style="${TD}text-align:right;color:#15803d;font-weight:700;">+${escapeHtml(a.reboundPct.toFixed(2))}%</td>
       <td style="${TD}text-align:right;">-${escapeHtml(a.drawdownPct.toFixed(2))}%</td>
     </tr>`).join('')));
@@ -258,12 +261,35 @@ export async function fetchSchemeHistory(code, fetchImpl = fetch, { attempts = 3
   throw lastErr;
 }
 
+// AMFI's scheme category (SEBI's classification), as mfapi returns it, e.g.
+// "Equity Scheme - Value Fund", "Equity Schemes - Contra Fund",
+// "Hybrid Scheme - Balanced Advantage", "Other Scheme - Index Funds".
+// kind: 'cap' (market-cap based), 'style' (investment style), 'equity'
+// (other equity: ELSS, sectoral/thematic…), or 'other' (debt, hybrid, index…).
+// SEBI has no "growth" category, so growth vs value is only known for the
+// style categories themselves.
+const CAP_CATEGORIES = ['large cap', 'large & mid cap', 'flexi cap', 'multi cap', 'mid cap', 'small cap'];
+const STYLE_CATEGORIES = ['value', 'contra', 'dividend yield', 'focused'];
+export function fundCategory(raw) {
+  const full = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!full) return null;
+  const dash = full.indexOf(' - ');
+  const asset = dash > 0 ? full.slice(0, dash).replace(/\s+Schemes?$/i, '').trim() : '';
+  const label = (dash > 0 ? full.slice(dash + 3) : full).replace(/\s+(Funds?|Schemes?)$/i, '').trim() || full;
+  const key = label.toLowerCase();
+  const kind = CAP_CATEGORIES.includes(key) ? 'cap' : STYLE_CATEGORIES.includes(key) ? 'style' : /^equity$/i.test(asset) ? 'equity' : 'other';
+  return { label, asset, kind, full };
+}
+
 // One fetch per distinct scheme across all portfolios.
 export async function loadNavInfo(codes, fetchImpl = fetch, fetchOpts) {
   const navInfo = {};
   await Promise.all([...new Set(codes.map(String))].map(async (code) => {
-    try { navInfo[code] = drawdownFromHistory((await fetchSchemeHistory(code, fetchImpl, fetchOpts)).data); }
-    catch (err) { navInfo[code] = { error: err.message }; }
+    try {
+      const body = await fetchSchemeHistory(code, fetchImpl, fetchOpts);
+      const dd = drawdownFromHistory(body.data);
+      if (dd) navInfo[code] = { ...dd, category: fundCategory(body.meta && body.meta.scheme_category) };
+    } catch (err) { navInfo[code] = { error: err.message }; }
     if (!navInfo[code]) navInfo[code] = { error: 'no usable NAV points' };
   }));
   return navInfo;

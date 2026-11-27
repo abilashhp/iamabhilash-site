@@ -62,6 +62,9 @@ import Layout from '../../layouts/Layout.astro';
             <button id="newBtn" class="btn primary">+ New portfolio</button>
             <button id="refreshBtn" class="btn">Refresh NAVs</button>
             <button id="runBtn" class="btn">Check now &amp; send alerts</button>
+            <span class="order">List funds by
+                <button class="btn sm" data-order="amc">AMC</button><button class="btn sm" data-order="category">Category</button>
+            </span>
         </div>
         <p id="appMsg" class="msg"></p>
 
@@ -73,7 +76,7 @@ import Layout from '../../layouts/Layout.astro';
             </div>
             <label class="check"><input id="pRebound" type="checkbox"> Also alert on rebounds — after a fall alert, email as the fund climbs +step, +2×step… above its lowest NAV since that alert</label>
             <div class="label" style="margin-top:14px;">Funds</div>
-            <p class="hint">Search by name and pick the exact plan (Direct/Regular, Growth/IDCW), or type its AMFI scheme code. Funds are sometimes renamed — e.g. ICICI Value Discovery is now “ICICI Prudential Value Fund”. Funds are listed by AMC, A→Z.</p>
+            <p class="hint">Search by name and pick the exact plan (Direct/Regular, Growth/IDCW), or type its AMFI scheme code. Funds are sometimes renamed — e.g. ICICI Value Discovery is now “ICICI Prudential Value Fund”. Each fund shows its AMFI/SEBI category (e.g. Large Cap, Value, Contra). Funds are listed by AMC, A→Z, or by category — switch with “List funds by” at the top.</p>
             <p class="note">Use scheme code of the fund if you don't find it while typing the name of the fund.</p>
             <div class="search">
                 <input id="fundSearch" type="text" placeholder="Fund name (e.g. parag parikh flexi direct growth) or scheme code (e.g. 120323)" autocomplete="off">
@@ -101,7 +104,47 @@ import Layout from '../../layouts/Layout.astro';
     const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const fmtPct = (n) => (n > 0 ? '-' : '') + Math.abs(n).toFixed(2) + '%';
     const byName = (a, b) => a.schemeName.localeCompare(b.schemeName, 'en', { sensitivity: 'base', numeric: true }) || String(a.schemeCode).localeCompare(String(b.schemeCode));
-    let portfolios = [], results = [], editing = null, draftFunds = [], me = null, siEmail = '';
+    // AMFI/SEBI scheme category, e.g. "Equity Scheme - Value Fund" → Value (style).
+    // Same rules as fundCategory() in mf-alerts/core.js, for funds just picked in the editor.
+    const CAP_CATS = ['large cap', 'large & mid cap', 'flexi cap', 'multi cap', 'mid cap', 'small cap'];
+    const STYLE_CATS = ['value', 'contra', 'dividend yield', 'focused'];
+    function fundCategory(raw) {
+        const full = String(raw ?? '').replace(/\s+/g, ' ').trim();
+        if (!full) return null;
+        const dash = full.indexOf(' - ');
+        const asset = dash > 0 ? full.slice(0, dash).replace(/\s+Schemes?$/i, '').trim() : '';
+        const label = (dash > 0 ? full.slice(dash + 3) : full).replace(/\s+(Funds?|Schemes?)$/i, '').trim() || full;
+        const key = label.toLowerCase();
+        const kind = CAP_CATS.includes(key) ? 'cap' : STYLE_CATS.includes(key) ? 'style' : /^equity$/i.test(asset) ? 'equity' : 'other';
+        return { label, asset, kind, full };
+    }
+    const KIND_TEXT = { cap: 'market cap', style: 'style', equity: 'equity', other: '' };
+    function catBadge(cat) {
+        if (cat === undefined) return '<span class="cat pending">category…</span>';
+        if (!cat) return '<span class="cat">category unknown</span>';
+        const kind = KIND_TEXT[cat.kind] || (/^other$/i.test(cat.asset) ? '' : cat.asset);
+        return `<span class="cat ${esc(cat.kind)}" title="${esc(cat.full)}">${esc(cat.label)}${kind ? ` <i>${esc(kind)}</i>` : ''}</span>`;
+    }
+    // Category order: caps from large to small, then styles, then other equity, then the rest.
+    const catRank = (cat) => {
+        if (!cat) return 99;
+        const key = cat.label.toLowerCase();
+        if (cat.kind === 'cap') return CAP_CATS.indexOf(key);
+        if (cat.kind === 'style') return 10 + STYLE_CATS.indexOf(key);
+        return cat.kind === 'equity' ? 20 : 30;
+    };
+    const byCategory = (a, b) => catRank(a.category) - catRank(b.category)
+        || (a.category ? a.category.label : '').localeCompare(b.category ? b.category.label : '') || byName(a, b);
+    let fundOrder = 'amc';
+    try { if (localStorage.getItem('mfFundOrder') === 'category') fundOrder = 'category'; } catch { /* storage off */ }
+    const fundSort = () => (fundOrder === 'category' ? byCategory : byName);
+    function categorySummary(rows) {
+        const counts = new Map();
+        for (const r of rows) if (r.category) counts.set(r.category.label, { cat: r.category, n: (counts.get(r.category.label)?.n || 0) + 1 });
+        return [...counts.values()].sort((a, b) => catRank(a.cat) - catRank(b.cat) || a.cat.label.localeCompare(b.cat.label))
+            .map((x) => `${catBadge(x.cat)}<b class="catn">×${esc(x.n)}</b>`).join(' ');
+    }
+    let portfolios = [], results = [], editing = null, draftFunds = [], me = null, siEmail = '', lastRunInfo = null;
 
     function setMsg(el, text, kind) { el.textContent = text || ''; el.className = 'msg' + (kind ? ' ' + kind : ''); }
 
@@ -218,6 +261,7 @@ import Layout from '../../layouts/Layout.astro';
             results = status.results;
             const list = await api('portfolios');
             portfolios = list.portfolios;
+            lastRunInfo = status.lastRun;
             render(status.lastRun);
             setMsg($('appMsg'), '');
         } catch (err) { setMsg($('appMsg'), err.message, 'err'); }
@@ -246,6 +290,7 @@ import Layout from '../../layouts/Layout.astro';
                     <div>
                         <div class="pname">${esc(p.name)}</div>
                         <div class="small">alerts to ${esc(p.owner)} · step ${esc(p.thresholdPct)}% · rebound alerts ${p.reboundAlerts ? 'on' : 'off'}</div>
+                        <div class="catsum" data-catsum="${esc(p.id)}"></div>
                     </div>
                     <div class="row">
                         <button class="btn sm" data-edit="${esc(p.id)}">Edit</button>
@@ -259,10 +304,11 @@ import Layout from '../../layouts/Layout.astro';
                 </table></div>
             </section>`).join('') || '<p class="hint">No portfolios yet — add one with “+ New portfolio”.</p>';
         for (const p of portfolios) {
-            const rows = [...(byId.get(p.id) || { rows: [] }).rows].sort(byName);
+            const rows = [...(byId.get(p.id) || { rows: [] }).rows].sort(fundSort());
+            document.querySelector(`[data-catsum="${CSS.escape(p.id)}"]`).innerHTML = categorySummary(rows);
             document.querySelector(`[data-rows="${CSS.escape(p.id)}"] tbody`).innerHTML = rows.map((r) => `
                 <tr>
-                    <td>${esc(r.schemeName)}<div class="small">${esc(r.schemeCode)}</div></td>
+                    <td>${esc(r.schemeName)}<div class="small">${esc(r.schemeCode)} ${r.error ? '' : catBadge(r.category)}</div></td>
                     <td class="num">${esc(r.error ? '—' : r.latestNav)}<div class="small">${esc(r.latestDate || '')}</div></td>
                     <td class="num">${esc(r.error ? '—' : r.peakNav)}<div class="small">${esc(r.peakDate || '')}</div></td>
                     <td class="num ${esc(r.stepPct > 0 ? 'down' : '')}">${esc(r.error ? '—' : fmtPct(r.drawdownPct))}</td>
@@ -270,6 +316,7 @@ import Layout from '../../layouts/Layout.astro';
                     <td class="num">${reboundCell(r, p)}</td>
                 </tr>`).join('');
         }
+        document.querySelectorAll('[data-order]').forEach((b) => b.classList.toggle('on', b.dataset.order === fundOrder));
         $('lastRun').textContent = lastRun
             ? `Last check (${lastRun.trigger}): ${new Date(lastRun.at).toLocaleString()} · ${lastRun.alertsSent} alert(s) emailed${lastRun.errors.length ? ' · problems: ' + lastRun.errors.join('; ') : ''}`
             : 'No scheduled check has run yet.';
@@ -277,7 +324,11 @@ import Layout from '../../layouts/Layout.astro';
 
     function openEditor(p) {
         editing = p ? p.id : null;
-        draftFunds = p ? p.funds.map((f) => ({ schemeCode: f.schemeCode, schemeName: f.schemeName })).sort(byName) : [];
+        // Categories already loaded with the NAVs; anything missing is looked up.
+        const known = new Map(results.flatMap((x) => x.rows).filter((r) => !r.error).map((r) => [String(r.schemeCode), r.category]));
+        draftFunds = p ? p.funds.map((f) => ({ schemeCode: f.schemeCode, schemeName: f.schemeName, category: known.get(String(f.schemeCode)) })) : [];
+        draftFunds.sort(fundSort());
+        draftFunds.filter((f) => f.category === undefined).forEach(lookupCategory);
         $('editorTitle').textContent = p ? `Edit “${p.name}”` : 'New portfolio';
         $('pName').value = p ? p.name : '';
         $('pStep').value = p ? p.thresholdPct : 5;
@@ -291,9 +342,19 @@ import Layout from '../../layouts/Layout.astro';
     function renderDraft() {
         $('fundTable').querySelector('tbody').innerHTML = draftFunds.map((f, i) => `
             <tr>
-                <td>${esc(f.schemeName)}<div class="small">${esc(f.schemeCode)}</div></td>
+                <td>${esc(f.schemeName)}<div class="small">${esc(f.schemeCode)} ${catBadge(f.category)}</div></td>
                 <td class="num"><button class="btn sm danger" data-remove="${i}">Remove</button></td>
             </tr>`).join('') || '<tr><td colspan="2" class="small">No funds yet — search above.</td></tr>';
+    }
+
+    // A picked fund's category comes from its mfapi record (the search list doesn't carry it).
+    async function lookupCategory(f) {
+        try {
+            const res = await fetch('https://api.mfapi.in/mf/' + encodeURIComponent(f.schemeCode) + '/latest', { signal: AbortSignal.timeout(10000) });
+            const body = await res.json();
+            f.category = fundCategory(body && body.meta && body.meta.scheme_category);
+        } catch { f.category = null; }
+        if (draftFunds.includes(f)) { draftFunds.sort(fundSort()); renderDraft(); }
     }
 
     // mfapi.in's search can be slow or not answer at all, so show progress, give
@@ -333,8 +394,10 @@ import Layout from '../../layouts/Layout.astro';
         const li = e.target.closest('[data-code]');
         if (!li) return;
         if (!draftFunds.some((f) => String(f.schemeCode) === li.dataset.code)) {
-            draftFunds.push({ schemeCode: li.dataset.code, schemeName: li.dataset.name });
-            draftFunds.sort(byName);
+            const f = { schemeCode: li.dataset.code, schemeName: li.dataset.name, category: undefined };
+            draftFunds.push(f);
+            draftFunds.sort(fundSort());
+            lookupCategory(f);
         }
         $('searchResults').hidden = true; $('fundSearch').value = '';
         renderDraft();
@@ -345,7 +408,7 @@ import Layout from '../../layouts/Layout.astro';
     });
 
     $('saveBtn').addEventListener('click', async () => {
-        const body = { id: editing || undefined, name: $('pName').value, thresholdPct: $('pStep').value, reboundAlerts: $('pRebound').checked, funds: draftFunds };
+        const body = { id: editing || undefined, name: $('pName').value, thresholdPct: $('pStep').value, reboundAlerts: $('pRebound').checked, funds: draftFunds.map((f) => ({ schemeCode: f.schemeCode, schemeName: f.schemeName })) };
         setMsg($('editorMsg'), 'Saving…');
         try {
             await api('portfolios', { method: 'POST', body: JSON.stringify(body) });
@@ -359,6 +422,12 @@ import Layout from '../../layouts/Layout.astro';
     });
     $('cancelBtn').addEventListener('click', () => { $('editor').hidden = true; });
     $('newBtn').addEventListener('click', () => openEditor(null));
+    document.querySelectorAll('[data-order]').forEach((b) => b.addEventListener('click', () => {
+        fundOrder = b.dataset.order;
+        try { localStorage.setItem('mfFundOrder', fundOrder); } catch { /* storage off */ }
+        render(lastRunInfo);
+        if (!$('editor').hidden) { draftFunds.sort(fundSort()); renderDraft(); }
+    }));
     $('refreshBtn').addEventListener('click', load);
     $('runBtn').addEventListener('click', async () => {
         if (!confirm('Run the check now? Funds past a new step will be emailed, exactly as the daily check would.')) return;
@@ -441,6 +510,19 @@ input:focus { outline: none; border-color: #60a5fa; }
 label.check { flex-direction: row; align-items: center; gap: 8px; margin-top: 12px; cursor: pointer; }
 label.check input { width: 16px; height: 16px; padding: 0; accent-color: #2563eb; }
 .up { color: #86efac; font-weight: 700; }
+.order { display: inline-flex; align-items: center; gap: 0; margin-left: auto; font-size: 0.75rem; color: #94a3b8; }
+.order .btn { margin-left: 6px; }
+.order .btn + .btn { margin-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.order .btn:first-of-type { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.order .btn.on { background: #1e3a8a; border-color: #3b82f6; }
+.cat { display: inline-block; font-size: 0.68rem; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: rgba(148,163,184,0.15); color: #cbd5e1; margin-top: 3px; white-space: nowrap; }
+.cat i { font-style: normal; font-weight: 400; opacity: 0.75; margin-left: 2px; }
+.cat.cap { background: rgba(59,130,246,0.18); color: #93c5fd; }
+.cat.style { background: rgba(168,85,247,0.18); color: #d8b4fe; }
+.cat.equity { background: rgba(20,184,166,0.16); color: #5eead4; }
+.cat.pending { opacity: 0.6; }
+.catsum { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.catn { font-size: 0.7rem; color: #94a3b8; margin-left: 2px; font-weight: 600; }
 .search { position: relative; margin-bottom: 10px; }
 .search input { width: 100%; }
 #searchResults { list-style: none; position: absolute; left: 0; right: 0; top: 100%; z-index: 10; background: #0f172a; border: 1px solid #334155; border-radius: 8px; max-height: 280px; overflow-y: auto; margin-top: 4px; }
