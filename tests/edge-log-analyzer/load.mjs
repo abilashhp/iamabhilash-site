@@ -15,6 +15,7 @@ export const CORE_EXPORTS = [
 const EXPORTS = [
   ...CORE_EXPORTS,
   'gfaParts', 'gfaEntries', 'analyzeGfa', 'buildGfaDrillQuery', 'gfaTrace', 'validateGfaDictionary', 'gfaMeaning',
+  'gfaEntryEnds', 'analyzeCloudlets',
 ];
 
 // Pass another build's HTML (e.g. the standalone output) with CORE_EXPORTS to test it instead.

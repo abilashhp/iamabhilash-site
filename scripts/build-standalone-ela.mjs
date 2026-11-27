@@ -16,12 +16,12 @@ const SRC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../public/tool
 // Blocks wrapped in /* @site-only:begin */ … /* @site-only:end */ (CSS/JS) or
 // <!-- @site-only:begin --> … <!-- @site-only:end --> (HTML) exist only on the site:
 // the nav bar linking back to /tools (2 blocks) and the Ghost Fact Annotations
-// (GFA) section (11 blocks: CSS, card, parser column detection, core functions,
-// drill-down routing, render hook, UI). One trailing blank line is dropped with each block.
+// (GFA) section with its Cloudlets card (11 blocks: CSS, cards, parser column detection,
+// core functions, drill-down routing, render hook, UI). One trailing blank line is dropped with each block.
 const SITE_ONLY = /^[ \t]*(?:\/\*|<!--) @site-only:begin (?:\*\/|-->)\n[\s\S]*?^[ \t]*(?:\/\*|<!--) @site-only:end (?:\*\/|-->)\n(?:[ \t]*\n)?/gm;
 const EXPECTED_SITE_ONLY_BLOCKS = 13;
-// Anything GFA left after stripping means a block lost its markers.
-const MUST_NOT_REMAIN = /gfa|ghost fact/i;
+// Anything GFA (or the Cloudlets section built on it) left after stripping means a block lost its markers.
+const MUST_NOT_REMAIN = /gfa|ghost fact|cloudlet/i;
 
 const REPLACEMENTS = [
   ['<title>Edge Log Analyzer — Abhilash HP</title>', '<title>Edge Log Analysis Dashboard</title>'],

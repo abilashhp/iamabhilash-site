@@ -214,6 +214,11 @@
   #gfaCard tr.gfa-selected td { background: color-mix(in srgb, var(--series-1) 10%, transparent); }
   .gfa-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 10px; }
   @media (max-width: 900px) { .gfa-fields { grid-template-columns: 1fr; } }
+  #cloudletCard td, #cloudletCard th { padding: 6px 8px; }
+  #cloudletCard td.key { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; word-break: break-all; }
+  #cloudletCard tr.gfa-selected td { background: color-mix(in srgb, var(--series-1) 10%, transparent); }
+  #cloudletCard td.warnv { color: var(--serious); font-weight: 600; }
+  #cloudletCard .sub { display: block; font-size: 11px; color: var(--text-muted); font-weight: 400; }
   /* @site-only:end */
   details summary { cursor: pointer; font-size: 12px; color: var(--text-secondary); margin-top: 8px; }
   code { font-size: 12px; background: color-mix(in srgb, var(--text-muted) 15%, transparent); padding: 1px 5px; border-radius: 4px; }
@@ -563,6 +568,42 @@
         <thead><tr><th>Time (UTC)</th><th>Client IP</th><th>Status</th><th>Method</th><th>ARL</th><th>Entries holding the value</th></tr></thead>
         <tbody></tbody>
       </table>
+    </div>
+  </div>
+
+  <div class="card" id="cloudletCard">
+    <div class="card-head">
+      <h2>Cloudlets <span id="cloudletBadge" class="badge NODATA">no file loaded</span></h2>
+      <button class="btn collapse-btn" type="button" data-collapse="cloudletCard" aria-expanded="true" aria-controls="cloudletBody"><span class="chev">▾</span> <span class="collapse-text">Collapse</span></button>
+    </div>
+    <div class="card-body" id="cloudletBody">
+    <p class="hint">
+      Cloudlet decisions, read from the cloudlet entries in GFA: for each cloudlet, how many requests it saw, how often it
+      matched a policy rule, why it didn't run, policy evaluation errors and selector cost — then, per cloudlet, which
+      rules matched (with their 4xx/5xx rate) and how its decision fields split. Every number has a "lines" link to the
+      exact log lines. Cloudlet names, field positions and meanings come from the GFA dictionary loaded in the section
+      above (its "cloudlets" group and field roles); this page ships none of them.
+    </p>
+    <p class="foot-note" id="cloudletSummary"></p>
+    <div id="cloudletInsightsBox" hidden style="margin-top:12px; overflow-x:auto;">
+      <div class="turn-head">Insights</div>
+      <table id="cloudletInsights">
+        <thead><tr><th>Severity</th><th>Finding</th><th class="num">Requests</th><th class="num">Share</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div id="cloudletTableBox" hidden style="margin-top:12px; overflow-x:auto;">
+      <div class="turn-head">Cloudlets seen</div>
+      <table id="cloudletTable">
+        <thead><tr><th>Cloudlet</th><th class="num">Requests</th><th class="num">Matched a rule</th><th class="num">Didn't run</th><th class="num">Policy errors</th><th class="num">Cost p50 / p95</th><th class="num">4xx</th><th class="num">5xx</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div id="cloudletDetail" hidden style="margin-top:14px;">
+      <div class="turn-head" id="cloudletDetailTitle" style="font-size:13px; color:var(--text-primary); text-transform:none; letter-spacing:0;"></div>
+      <p class="hint" id="cloudletDetailDesc" style="margin:2px 0 6px;"></p>
+      <div class="gfa-fields" id="cloudletDetailBody"></div>
+    </div>
     </div>
   </div>
   <!-- @site-only:end -->
@@ -1564,10 +1605,18 @@ function groupBy(rLines, fLines, dimId) {
    what an awk regex sees, so drill-downs reproduce every count. Providers are known from the loaded
    dictionary, plus every provider that opens a part somewhere in the data
    ("ns=//cf/…"), which needs no dictionary. Only this structure is built in;
-   names, meanings and insight rules all come from the user's dictionary. */
+   names, meanings and insight rules all come from the user's dictionary.
+
+   A namespace can instead declare (dictionary "namespaces": {ns: {entryEnd}})
+   that each entry closes with a segment starting with `entryEnd`. Its entries
+   are then split by structure alone — "//provider/…/<end…>//provider/…" — so
+   provider names that also occur as field values (e.g. small numbers) can't
+   open a false entry. */
 const GFA_TOKEN = /(?:^|;)[A-Za-z][\w-]*=\//;
 const GFA_NS = /^[A-Za-z][\w-]*$/;
 const GFA_SEVERITY_RANK = { critical: 0, warn: 1, info: 2 };
+// Field roles the Cloudlets section reads (a dictionary field's "role").
+const GFA_ROLES = ['off', 'run', 'rule', 'policyError', 'cost', 'outcome'];
 function gfaParts(token) {
   const parts = [];
   for (const p of token.split(';')) {
@@ -1582,9 +1631,35 @@ function gfaOpeningProvider(part) {
   while (i < part.segs.length && part.segs[i] === '') i++;
   return i > 0 && i < part.segs.length ? `${part.ns}/${part.segs[i]}` : null;
 }
-function gfaEntries(token, providers) {
+// { namespace: entryEnd } from a dictionary's "namespaces".
+function gfaEntryEnds(dict) {
+  const ends = {};
+  if (dict && dict.namespaces) for (const ns of Object.keys(dict.namespaces)) if (dict.namespaces[ns] && dict.namespaces[ns].entryEnd) ends[ns] = dict.namespaces[ns].entryEnd;
+  return ends;
+}
+// Entries of an entryEnd namespace: each opens with "//provider" (the empty
+// segment then the provider) and takes fields up to and including the first
+// one starting with `end`; without one it runs to the end of the part.
+function gfaEndedEntries(ns, segs, end) {
+  const out = [];
+  let i = 1;
+  while (i + 1 < segs.length && segs[i] === '' && segs[i + 1] !== '') {
+    const e = { key: `${ns}/${segs[i + 1]}`, ns, provider: segs[i + 1], fields: [] };
+    out.push(e);
+    let j = i + 2;
+    while (j < segs.length) {
+      const v = segs[j++];
+      e.fields.push(v);
+      if (v.startsWith(end)) break;
+    }
+    i = j;
+  }
+  return out;
+}
+function gfaEntries(token, providers, ends = {}) {
   const out = [];
   for (const { ns, segs } of gfaParts(token)) {
+    if (hasOwn(ends, ns)) { out.push(...gfaEndedEntries(ns, segs, ends[ns])); continue; }
     let cur = null;
     for (let i = 1; i < segs.length; i++) {
       const key = `${ns}/${segs[i]}`;
@@ -1606,6 +1681,22 @@ function validateGfaDictionary(d) {
     if (p.fields !== undefined && !Array.isArray(p.fields)) throw new Error(`provider "${key}": "fields" should be an array`);
   }
   if (d.insights !== undefined && !Array.isArray(d.insights)) throw new Error('"insights" should be an array');
+  if (d.namespaces !== undefined) {
+    if (!d.namespaces || typeof d.namespaces !== 'object' || Array.isArray(d.namespaces)) throw new Error('"namespaces" should be an object of namespace -> { "entryEnd": "…" }');
+    for (const [ns, o] of Object.entries(d.namespaces)) {
+      if (!GFA_NS.test(ns)) throw new Error(`namespace "${ns}" isn't a valid namespace name`);
+      if (!o || typeof o !== 'object' || typeof o.entryEnd !== 'string' || !o.entryEnd || /[/;\s]/.test(o.entryEnd)) throw new Error(`namespace "${ns}": "entryEnd" should be a non-empty string without "/", ";" or spaces`);
+    }
+  }
+  for (const [key, p] of Object.entries(d.providers)) {
+    for (const f of p.fields || []) {
+      if (f && f.role !== undefined && !GFA_ROLES.includes(f.role)) throw new Error(`provider "${key}": field role "${f.role}" should be one of ${GFA_ROLES.join(', ')}`);
+    }
+  }
+  if (d.cloudlets !== undefined) {
+    if (!d.cloudlets || typeof d.cloudlets !== 'object' || typeof d.cloudlets.group !== 'string') throw new Error('"cloudlets" should be { "group": "<name of a group>" }');
+    if (!d.groups || !hasOwn(d.groups, d.cloudlets.group)) throw new Error(`"cloudlets" names group "${d.cloudlets.group}", which isn't in "groups"`);
+  }
   if (d.groups !== undefined) {
     if (!d.groups || typeof d.groups !== 'object' || Array.isArray(d.groups)) throw new Error('"groups" should be an object of name -> ["namespace/provider", …]');
     for (const [name, keys] of Object.entries(d.groups)) {
@@ -1647,7 +1738,10 @@ function gfaIsBad(def, v) {
 function gfaCondRegex(c) {
   if (c.any) return `(${c.any.map(gfaCondRegex).join('|')})`;
   if (c.trace !== undefined) return `(=|\\/)${reEscape(c.trace)}(\\/|;|$)`;
-  const head = `(^|;)${reEscape(c.ns)}=(\\/|(\\/[^;]*)?\\/\\/)${reEscape(c.provider)}`;
+  // In an entryEnd namespace a provider opens the value or directly follows an end segment.
+  const head = c.end !== undefined
+    ? `(^|;)${reEscape(c.ns)}=([^;]*\\/${reEscape(c.end)}[^\\/;]*)?\\/\\/${reEscape(c.provider)}`
+    : `(^|;)${reEscape(c.ns)}=(\\/|(\\/[^;]*)?\\/\\/)${reEscape(c.provider)}`;
   if (c.field === undefined) return `${head}(\\/|;|$)`;
   const vals = c.values.map(reEscape);
   const alt = vals.length === 1 ? vals[0] : `(${vals.join('|')})`;
@@ -1672,12 +1766,12 @@ function gfaCondHolds(c, parts, entries) {
 function gfaTraceable(v) { return !!v && !/[\s/;]/.test(v); }
 // Lines (client-facing views) whose GFA holds `value` as a whole segment and
 // satisfies every condition in `within` (e.g. a view's drill).
-function gfaTrace(rLines, value, within = [], providers = new Set()) {
+function gfaTrace(rLines, value, within = [], providers = new Set(), ends = {}) {
   const conds = [{ trace: value }, ...within];
   return rLines.filter((f) => {
     if (!f.gfa) return false;
     const parts = gfaParts(f.gfa);
-    const entries = within.length ? gfaEntries(f.gfa, providers) : null;
+    const entries = within.length ? gfaEntries(f.gfa, providers, ends) : null;
     return conds.every((c) => gfaCondHolds(c, parts, entries));
   });
 }
@@ -1693,9 +1787,13 @@ function analyzeGfa(rLines, dict, view = null) {
   let lines = rLines.filter((f) => f.gfa);
   const gfaTotal = lines.length;
   const providers = new Set(dict ? Object.keys(dict.providers) : []);
+  const ends = gfaEntryEnds(dict);
+  // A condition on a provider; entryEnd namespaces carry their end so the awk regex can anchor entries.
+  const cond = (ns, provider, more = {}) => ({ ns, provider, ...(hasOwn(ends, ns) ? { end: ends[ns] } : {}), ...more });
   let parsed = lines.map((f) => gfaParts(f.gfa));
   for (const parts of parsed) for (const part of parts) { const k = gfaOpeningProvider(part); if (k) providers.add(k); }
-  let entriesOf = lines.map((f) => gfaEntries(f.gfa, providers));
+  let entriesOf = lines.map((f) => gfaEntries(f.gfa, providers, ends));
+  for (const es of entriesOf) for (const e of es) providers.add(e.key); // entryEnd entries need no dictionary
   // Only providers the splitter knows can be found in a line, so a view's
   // unknown keys are dropped rather than silently matching nothing.
   const viewKeys = !view ? null
@@ -1747,7 +1845,7 @@ function analyzeGfa(rLines, dict, view = null) {
       const def = defs[k] || null;
       const values = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([v, count]) => {
         const bad = gfaIsBad(def, v);
-        const drill = [{ ns: s.ns, provider: s.provider, field: k, values: [v] }];
+        const drill = [cond(s.ns, s.provider, { field: k, values: [v] })];
         const meaning = gfaMeaning(def, v);
         if (bad) {
           const label = def.label || def.name || `field ${k + 1}`;
@@ -1762,7 +1860,7 @@ function analyzeGfa(rLines, dict, view = null) {
       declared: pdef && pdef.fields ? pdef.fields.length : null,
       n: s.n, share: share(s.n), blocked: s.blocked / s.n * 100, r4: s.c4 / s.n * 100, r5: s.c5 / s.n * 100,
       lengths: [...s.lengths.entries()].sort((a, b) => b[1] - a[1]), fields,
-      drill: [{ ns: s.ns, provider: s.provider }],
+      drill: [cond(s.ns, s.provider)],
     };
   });
   // Dictionary rules: { provider, when: { fieldNameOrIndex: value | [values] }, severity, text }.
@@ -1775,10 +1873,10 @@ function analyzeGfa(rLines, dict, view = null) {
     for (const [name, want] of Object.entries(rule.when || {})) {
       const k = /^\d+$/.test(name) ? Number(name) : defs.findIndex((d) => d && d.name === name);
       if (k < 0) { ok = false; break; }
-      conds.push({ ns: s.ns, provider: s.provider, field: k, values: (Array.isArray(want) ? want : [want]).map(String) });
+      conds.push(cond(s.ns, s.provider, { field: k, values: (Array.isArray(want) ? want : [want]).map(String) }));
     }
     if (!ok) continue;
-    if (!conds.length) conds.push({ ns: s.ns, provider: s.provider });
+    if (!conds.length) conds.push(cond(s.ns, s.provider));
     let count = 0;
     lines.forEach((f, li) => { if (conds.every((c) => gfaCondHolds(c, parsed[li], entriesOf[li]))) count++; });
     if (count) insights.push({ severity: hasOwn(GFA_SEVERITY_RANK, rule.severity) ? rule.severity : 'info', count, share: share(count), drill: conds, text: String(rule.text || rule.provider) });
@@ -1786,8 +1884,103 @@ function analyzeGfa(rLines, dict, view = null) {
   insights.sort((a, b) => GFA_SEVERITY_RANK[a.severity] - GFA_SEVERITY_RANK[b.severity] || b.count - a.count);
   return {
     total: rLines.length, gfaTotal, withGfa, providers: rows, insights, providerKeys: [...providers], presentKeys: [...presentKeys].sort(),
-    viewKeys, viewDrill: viewKeys && viewKeys.length ? [{ any: viewKeys.map(gfaSplitKey) }] : null,
+    viewKeys, viewDrill: viewKeys && viewKeys.length ? [{ any: viewKeys.map((k) => { const { ns, provider } = gfaSplitKey(k); return cond(ns, provider); }) }] : null,
+    ends, lines, entriesOf,
   };
+}
+
+/* ---------- Cloudlets (built on GFA) ----------
+   The dictionary names a group of cloudlet providers ("cloudlets": {group})
+   and tags their fields with roles: off (why it didn't run; empty = it ran),
+   run ("1" = matched a policy rule), rule (matched rule ID), policyError
+   ("-" or empty = none), cost (a number, optionally "#"-prefixed, may be
+   followed by ",…"), outcome (decision fields worth showing). Everything
+   here is a re-cut of analyzeGfa, so each count keeps its awk drill-down. */
+function cloudletKeys(dict) {
+  return dict && dict.cloudlets && dict.groups && hasOwn(dict.groups, dict.cloudlets.group) ? dict.groups[dict.cloudlets.group] : null;
+}
+function cloudletCost(v) {
+  const n = Number(String(v).replace(/^#/, '').split(',')[0]);
+  return v !== '' && Number.isFinite(n) ? n : null;
+}
+// p-th percentile of a value -> count histogram (nearest rank).
+function histPct(pairs, p) {
+  const total = pairs.reduce((a, [, n]) => a + n, 0);
+  if (!total) return null;
+  const rank = Math.max(1, Math.ceil(p * total));
+  let seen = 0;
+  for (const [v, n] of pairs.slice().sort((a, b) => a[0] - b[0])) { seen += n; if (seen >= rank) return v; }
+  return null;
+}
+function analyzeCloudlets(rLines, dict) {
+  const keys = cloudletKeys(dict);
+  if (!keys) return null;
+  const g = analyzeGfa(rLines, dict, { keys });
+  const defsOf = (key) => (hasOwn(dict.providers, key) && dict.providers[key].fields) || [];
+  const cond = (p, more = {}) => ({ ns: p.ns, provider: p.provider, ...(hasOwn(g.ends, p.ns) ? { end: g.ends[p.ns] } : {}), ...more });
+  // Requests (not entries) per role test, since a line can carry the same
+  // cloudlet twice; and per matched rule, its 4xx / 5xx — both as the drill counts.
+  const roleIndex = (key, role) => defsOf(key).findIndex((d) => d && d.role === role);
+  const TESTS = { ran: ['run', (v) => v === '1'], off: ['off', (v) => v !== ''], errors: ['policyError', (v) => v !== '-' && v !== ''] };
+  const perRequest = new Map(); // key -> { ran, off, errors }
+  const ruleStats = new Map(); // key -> rule -> { c4, c5 }
+  const ruleField = new Map(keys.map((k) => [k, roleIndex(k, 'rule')]));
+  g.lines.forEach((f, li) => {
+    const bucket = bucketOf(f[RF.status]);
+    const seen = new Set();
+    const hit = new Set();
+    for (const e of g.entriesOf[li]) {
+      for (const [name, [role, ok]] of Object.entries(TESTS)) {
+        const k = roleIndex(e.key, role);
+        if (k >= 0 && e.fields[k] !== undefined && ok(e.fields[k])) hit.add(e.key + '\u0000' + name);
+      }
+      const k = ruleField.get(e.key);
+      if (k === undefined || k < 0 || !e.fields[k]) continue;
+      const id = e.key + '\u0000' + e.fields[k];
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (!ruleStats.has(e.key)) ruleStats.set(e.key, new Map());
+      const m = ruleStats.get(e.key);
+      const r = m.get(e.fields[k]) || { c4: 0, c5: 0 };
+      if (bucket === '4xx') r.c4++; else if (bucket === '5xx') r.c5++;
+      m.set(e.fields[k], r);
+    }
+    for (const id of hit) {
+      const [key, name] = id.split('\u0000');
+      if (!perRequest.has(key)) perRequest.set(key, { ran: 0, off: 0, errors: 0 });
+      perRequest.get(key)[name]++;
+    }
+  });
+  const rows = g.providers.map((p) => {
+    const defs = defsOf(p.key);
+    const fieldOf = (role) => { const k = defs.findIndex((d) => d && d.role === role); return k >= 0 && p.fields[k] ? p.fields[k] : null; };
+    const pick = (fld, test) => (fld ? fld.values.filter((x) => test(x.v)) : []);
+    const drillOf = (fld, xs) => (fld && xs.length ? [cond(p, { field: fld.k, values: xs.map((x) => x.v) })] : null);
+    const offF = fieldOf('off'), runF = fieldOf('run'), ruleF = fieldOf('rule'), errF = fieldOf('policyError'), costF = fieldOf('cost');
+    const ran = pick(runF, (v) => v === '1'), off = pick(offF, (v) => v !== ''), errs = pick(errF, (v) => v !== '-' && v !== '');
+    const costs = costF ? costF.values.map((x) => [cloudletCost(x.v), x.count]).filter(([v]) => v !== null) : [];
+    const rs = ruleStats.get(p.key) || new Map();
+    const req = perRequest.get(p.key) || { ran: 0, off: 0, errors: 0 };
+    return {
+      key: p.key, title: p.title, description: p.description, n: p.n, r4: p.r4, r5: p.r5, drill: p.drill,
+      ran: runF ? { n: req.ran, drill: drillOf(runF, ran) } : null,
+      off: offF ? { n: req.off, drill: drillOf(offF, off), reasons: off } : null,
+      errors: errF ? { n: req.errors, drill: drillOf(errF, errs), values: errs } : null,
+      cost: costs.length ? { p50: histPct(costs, 0.5), p95: histPct(costs, 0.95), label: costF.label } : null,
+      rules: ruleF ? pick(ruleF, (v) => v !== '').map((x) => {
+        const st = rs.get(x.v) || { c4: 0, c5: 0 };
+        return { ...x, r4: st.c4 / x.count * 100, r5: st.c5 / x.count * 100 };
+      }) : null,
+      ruleLabel: ruleF ? ruleF.label : '',
+      // Entries whose length isn't what the dictionary describes (a trailing "/" adds one empty field).
+      layout: p.declared === null ? null : (() => {
+        const odd = p.lengths.filter(([len]) => len !== p.declared && len !== p.declared + 1);
+        return odd.length ? { declared: p.declared, odd } : null;
+      })(),
+      outcomes: defs.map((d, k) => (d && d.role === 'outcome' && p.fields[k] ? p.fields[k] : null)).filter(Boolean),
+    };
+  });
+  return { total: g.total, withCloudlet: g.withGfa, gfaTotal: g.gfaTotal, rows, insights: g.insights, viewDrill: g.viewDrill, keys };
 }
 /* @site-only:end */
 /* @testable:end */
@@ -2281,7 +2474,7 @@ function gfaFieldTitle(fld) {
 }
 // The entries of one line that hold `v`, as "ns/provider/f1/f2…" text.
 function gfaEntriesText(f, providers, v) {
-  return gfaEntries(f.gfa, providers).filter((e) => e.provider === v || e.fields.includes(v))
+  return gfaEntries(f.gfa, providers, gfaEntryEnds(gfaDict)).filter((e) => e.provider === v || e.fields.includes(v))
     .map((e) => [e.key, ...e.fields].join('/')).join('  ·  ');
 }
 function renderGfaDetail() {
@@ -2375,6 +2568,7 @@ function refreshGfa() {
   renderGfa();
   // Re-run an open trace so it never shows lines from a previous scope.
   if (gfaTraceValue || !document.getElementById('gfaTraceBox').hidden) runGfaTrace(gfaTraceValue);
+  refreshCloudlets();
 }
 function renderGfa() {
   gfaDrills.clear();
@@ -2447,7 +2641,7 @@ function runGfaTrace(value) {
   if (!gfaTraceable(v)) { statusEl.textContent = 'Trace matches one whole field value, so it can\'t contain "/", ";" or spaces.'; return; }
   gfaTraceValue = v;
   const within = gfaResult.viewDrill || [];
-  const hits = (gfaResult.viewKeys && !within.length ? [] : gfaTrace(currentScopeLines.rLines, v, within, new Set(gfaResult.providerKeys)))
+  const hits = (gfaResult.viewKeys && !within.length ? [] : gfaTrace(currentScopeLines.rLines, v, within, new Set(gfaResult.providerKeys), gfaResult.ends))
     .sort((a, b) => fnum(a[RF.ts]) - fnum(b[RF.ts]));
   const providers = new Set(gfaDict ? Object.keys(gfaDict.providers) : []);
   for (const p of gfaResult.providers) providers.add(p.key);
@@ -2521,6 +2715,163 @@ document.getElementById('gfaDictForgetBtn').addEventListener('click', () => {
   gfaDict = null;
   try { localStorage.removeItem(GFA_DICT_KEY); } catch (e) { /* ignore */ }
   refreshGfa();
+});
+
+/* ---------- Cloudlets section ---------- */
+let cloudletResult = null, cloudletSelected = null;
+const cloudletDrills = new Map();
+function cloudletDrillId(conds, label) {
+  const id = String(cloudletDrills.size);
+  cloudletDrills.set(id, { conds, label });
+  return id;
+}
+function cloudletLinesHtml(conds, label) {
+  return conds ? `<button class="drill-link" data-cl-drill="${escapeHtml(cloudletDrillId(conds, label))}">lines</button>` : '';
+}
+// "n (x%)" with a lines link, or "—" when the dictionary gives this cloudlet no such field.
+function cloudletCountCellHtml(part, n, label, warn = false) {
+  if (!part) return '<td class="num muted">—</td>';
+  if (!part.n) return '<td class="num muted">0</td>';
+  return `<td class="num ${escapeHtml(warn ? 'warnv' : '')}">${escapeHtml(part.n)} <span class="muted">(${escapeHtml(fmtPct(part.n / n * 100))})</span> ${cloudletLinesHtml(part.drill, label)}</td>`;
+}
+function cloudletName(c) { return c.title || c.key; }
+function cloudletValueTableHtml(title, desc, rows, n, label, showMeaning = true) {
+  return `
+    <div>
+      <div class="turn-head" style="margin-bottom:2px;">${escapeHtml(title)}</div>
+      <div class="hint" style="margin:0 0 6px;">${escapeHtml(desc)}</div>
+      <table>
+        <thead><tr><th>Value</th>${showMeaning ? '<th>Meaning</th>' : ''}<th class="num">Requests</th><th class="num">Share</th><th></th></tr></thead>
+        <tbody>${rows.slice(0, GFA_TOP_VALUES).map((x) => `
+          <tr>
+            <td class="key">${escapeHtml(gfaShowValue(x.v))}</td>
+            ${showMeaning ? `<td style="font-size:12px;">${escapeHtml(x.meaning)}</td>` : ''}
+            <td class="num">${escapeHtml(x.count)}</td>
+            <td class="num">${escapeHtml(fmtPct(x.count / n * 100))}</td>
+            <td>${cloudletLinesHtml(x.drill, `${label} = ${gfaShowValue(x.v)}`)}</td>
+          </tr>`).join('') || `<tr><td colspan="${escapeHtml(showMeaning ? 5 : 4)}" class="muted">None.</td></tr>`}</tbody>
+      </table>
+      <p class="foot-note">${escapeHtml(rows.length > GFA_TOP_VALUES ? `${rows.length} distinct values, top ${GFA_TOP_VALUES} shown.` : `${rows.length} distinct value(s).`)}</p>
+    </div>`;
+}
+function renderCloudletDetail() {
+  const box = document.getElementById('cloudletDetail');
+  const c = cloudletResult && cloudletResult.rows.find((x) => x.key === cloudletSelected);
+  box.hidden = !c;
+  const body = document.getElementById('cloudletDetailBody');
+  if (!c) {
+    body.innerHTML = '';
+    return;
+  }
+  document.getElementById('cloudletDetailTitle').textContent = `${cloudletName(c)} (${c.key}) — ${c.n} request(s)`;
+  const layoutText = c.layout
+    ? `Layout warning: ${c.layout.odd.map(([len, n]) => `${n} entr${n === 1 ? 'y has' : 'ies have'} ${len} fields`).join(', ')}, not the ${c.layout.declared} the dictionary describes — in those, values after the first difference may sit under the wrong field.`
+    : '';
+  const desc = document.getElementById('cloudletDetailDesc');
+  desc.textContent = [c.description, layoutText].filter(Boolean).join(' ');
+  desc.className = c.layout ? 'mix-note' : 'hint';
+  desc.hidden = !desc.textContent;
+  const name = cloudletName(c);
+  const parts = [];
+  if (c.rules) {
+    parts.push(`
+    <div>
+      <div class="turn-head" style="margin-bottom:2px;">Matched rules${c.ruleLabel ? ' · ' + escapeHtml(c.ruleLabel) : ''}</div>
+      <div class="hint" style="margin:0 0 6px;">Which policy rule matched, and how its requests ended. "trace" follows a rule ID through every GFA entry in the section above.</div>
+      <table>
+        <thead><tr><th>Rule ID</th><th class="num">Requests</th><th class="num">Share</th><th class="num">4xx</th><th class="num">5xx</th><th></th></tr></thead>
+        <tbody>${c.rules.slice(0, 15).map((x) => `
+          <tr>
+            <td class="key">${escapeHtml(x.v)}</td>
+            <td class="num">${escapeHtml(x.count)}</td>
+            <td class="num">${escapeHtml(fmtPct(x.count / c.n * 100))}</td>
+            <td class="num">${escapeHtml(fmtPct(x.r4))}</td>
+            <td class="num">${escapeHtml(fmtPct(x.r5))}</td>
+            <td style="white-space:nowrap;">${cloudletLinesHtml(x.drill, `${name} rule ${x.v}`)} <button class="drill-link" style="margin-left:6px;" data-cl-trace="${escapeHtml(x.v)}" ${escapeHtml(gfaTraceable(x.v) ? '' : 'hidden')}>trace</button></td>
+          </tr>`).join('') || '<tr><td colspan="6" class="muted">No rule matched in this range.</td></tr>'}</tbody>
+      </table>
+      <p class="foot-note">${escapeHtml(c.rules.length > 15 ? `${c.rules.length} distinct rules, top 15 shown.` : `${c.rules.length} distinct rule(s).`)}</p>
+    </div>`);
+  }
+  if (c.off) parts.push(cloudletValueTableHtml("Why it didn't run", 'Requests where the cloudlet was turned off or skipped, by reason.', c.off.reasons, c.n, `${name} off reason`));
+  if (c.errors) parts.push(cloudletValueTableHtml('Policy errors', 'Policy evaluation errors as logged.', c.errors.values, c.n, `${name} policy error`, false));
+  for (const fld of c.outcomes) parts.push(cloudletValueTableHtml(fld.label || `field #${fld.k + 1}`, fld.description, fld.values, c.n, `${name} ${fld.label || 'field ' + (fld.k + 1)}`));
+  body.innerHTML = parts.join('');
+}
+function refreshCloudlets() {
+  cloudletResult = currentScopeLines && gfaResult ? analyzeCloudlets(currentScopeLines.rLines, gfaDict) : null;
+  if (cloudletResult && !cloudletResult.rows.some((x) => x.key === cloudletSelected)) cloudletSelected = null;
+  renderCloudlets();
+}
+function renderCloudlets() {
+  cloudletDrills.clear();
+  const badge = document.getElementById('cloudletBadge');
+  const summary = document.getElementById('cloudletSummary');
+  document.getElementById('cloudletInsightsBox').hidden = true;
+  document.getElementById('cloudletTableBox').hidden = true;
+  const c = cloudletResult;
+  if (!c) {
+    badge.className = 'badge NODATA';
+    badge.textContent = !currentScopeLines ? 'no file loaded' : !gfaResult ? 'no GFA' : 'no dictionary';
+    summary.textContent = !currentScopeLines ? 'Upload or paste a log to look for cloudlet decisions.'
+      : !gfaResult ? 'No GFA column in this input, so there are no cloudlet entries to read.'
+      : 'Load a GFA dictionary with a "cloudlets" group (in the section above) to decode cloudlet entries.';
+    renderCloudletDetail();
+    return;
+  }
+  badge.className = c.withCloudlet ? 'badge INFO' : 'badge NODATA';
+  badge.textContent = `${c.withCloudlet} request(s)`;
+  const summaryText = c.withCloudlet
+    ? `A cloudlet entry is on ${c.withCloudlet} of ${c.total} client requests in scope (${fmtPct(c.total ? c.withCloudlet / c.total * 100 : 0)}). Percentages are of each cloudlet's own requests.`
+    : `No cloudlet entries among the ${c.gfaTotal} request(s) with GFA in scope.`;
+  summary.innerHTML = `${escapeHtml(summaryText)} ${cloudletLinesHtml(c.withCloudlet ? c.viewDrill : null, 'requests with a cloudlet entry')}`;
+  if (!c.withCloudlet) { renderCloudletDetail(); return; }
+
+  const insights = c.insights.slice(0, GFA_MAX_INSIGHTS);
+  document.getElementById('cloudletInsightsBox').hidden = !insights.length;
+  document.querySelector('#cloudletInsights tbody').innerHTML = insights.map((x) => `
+    <tr>
+      <td><span class="pill sev-${escapeHtml(x.severity)}">${escapeHtml(x.severity)}</span></td>
+      <td style="font-size:12px;">${escapeHtml(x.text)}</td>
+      <td class="num">${escapeHtml(x.count)}</td>
+      <td class="num">${escapeHtml(fmtPct(x.share))}</td>
+      <td>${cloudletLinesHtml(x.drill, x.text)}</td>
+    </tr>`).join('');
+
+  document.getElementById('cloudletTableBox').hidden = false;
+  document.querySelector('#cloudletTable tbody').innerHTML = c.rows.map((x) => `
+    <tr class="${escapeHtml(x.key === cloudletSelected ? 'gfa-selected' : '')}">
+      <td>${escapeHtml(cloudletName(x))}<span class="sub">${escapeHtml(x.key + (x.layout ? ' · ⚠ layout differs, see details' : ''))}</span></td>
+      <td class="num">${escapeHtml(x.n)}</td>
+      ${cloudletCountCellHtml(x.ran, x.n, `${cloudletName(x)} matched a rule`)}
+      ${cloudletCountCellHtml(x.off, x.n, `${cloudletName(x)} didn't run`)}
+      ${cloudletCountCellHtml(x.errors, x.n, `${cloudletName(x)} policy errors`, true)}
+      <td class="num">${escapeHtml(x.cost ? x.cost.p50 + ' / ' + x.cost.p95 : '—')}</td>
+      <td class="num">${escapeHtml(fmtPct(x.r4))}</td>
+      <td class="num">${escapeHtml(fmtPct(x.r5))}</td>
+      <td style="white-space:nowrap;"><button class="drill-link" data-cl-select="${escapeHtml(x.key)}">details</button> · ${cloudletLinesHtml(x.drill, `${cloudletName(x)} requests`)}</td>
+    </tr>`).join('');
+  renderCloudletDetail();
+}
+document.getElementById('cloudletCard').addEventListener('click', (e) => {
+  const drill = e.target.closest('[data-cl-drill]');
+  if (drill) {
+    const d = cloudletDrills.get(drill.dataset.clDrill);
+    if (d) drillDown({ gfa: d.conds }, d.label);
+    return;
+  }
+  const sel = e.target.closest('[data-cl-select]');
+  if (sel) {
+    cloudletSelected = cloudletSelected === sel.dataset.clSelect ? null : sel.dataset.clSelect;
+    renderCloudlets();
+    if (cloudletSelected) document.getElementById('cloudletDetail').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+  const trace = e.target.closest('[data-cl-trace]');
+  if (trace) {
+    runGfaTrace(trace.dataset.clTrace);
+    document.getElementById('gfaTraceInput').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
 });
 /* @site-only:end */
 

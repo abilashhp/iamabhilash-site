@@ -21,7 +21,7 @@ test('escapeHtml neutralises markup and attribute breakouts', () => {
 test('every innerHTML assignment in the page interpolates only escaped or numeric values', () => {
   const html = readFileSync(INDEX_HTML, 'utf8');
   // Collect the template literals assigned to innerHTML / outerHTML and check each ${...}.
-  const allowed = /^(escapeHtml\(|ipLocationCellHtml\(|statusPillClass\(|fmtPct\(|formatUtc\(|r\.n$|r\.p50 \?\? |r\.p95 \?\? |r\.p99 \?\? |r\.avg \?\? |i$|d\.id$|shown\.length$|matched\.length$)/;
+  const allowed = /^(escapeHtml\(|ipLocationCellHtml\(|cloudletLinesHtml\(|cloudletCountCellHtml\(|statusPillClass\(|fmtPct\(|formatUtc\(|r\.n$|r\.p50 \?\? |r\.p95 \?\? |r\.p99 \?\? |r\.avg \?\? |i$|d\.id$|shown\.length$|matched\.length$)/;
   const offenders = [];
   for (const m of html.matchAll(/(?:innerHTML|outerHTML)\s*[+]?=([\s\S]*?);\n/g)) {
     for (const expr of m[1].matchAll(/\$\{([^}]*)\}/g)) {

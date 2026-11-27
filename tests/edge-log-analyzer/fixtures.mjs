@@ -147,3 +147,64 @@ export function realisticGfaDataset(T, { n = 1500, seed = 7, withS = false } = {
   }
   return lines;
 }
+
+// ---------- Cloudlet-style GFA ----------
+// Synthetic stand-in for cloudlet entries (no real wording): numeric provider
+// IDs that also occur as field values, entries that close with a "#cost"
+// segment, several entries in one value, and one provider ("90") whose
+// entries have no closing segment at all.
+const role = (r, extra = {}) => ({ role: r, ...extra });
+export const CLOUDLET_TEST_DICT = {
+  name: 'cloudlet test dictionary',
+  namespaces: { cl: { entryEnd: '#' } },
+  cloudlets: { group: 'Test cloudlets' },
+  groups: { 'Test cloudlets': ['cl/0', 'cl/1', 'cl/3', 'cl/90'], 'Other': ['nsx/aa'] },
+  providers: {
+    'cl/0': { title: 'Zero', fields: [
+      role('off', { name: 'OFF', label: 'Off', values: { '': 'on', m: 'off by config', q: 'off by query' } }), { name: 'DO', label: 'Do' },
+      role('run', { name: 'RAN', label: 'Ran' }), role('rule', { name: 'RULE', label: 'Rule', trace: true }),
+      role('policyError', { name: 'ERR', label: 'Err', bad: 'nonzero' }), role('cost', { name: 'COST', label: 'Cost' })] },
+    'cl/1': { title: 'One', fields: [
+      role('off', { name: 'OFF', label: 'Off' }), { name: 'DO' }, role('run', { name: 'RAN' }), role('rule', { name: 'RULE' }),
+      role('outcome', { name: 'LABEL', label: 'Label' }), role('outcome', { name: 'GO', label: 'Go', values: { 0: 'stay', 1: 'held' } }),
+      role('outcome', { name: 'WHY', label: 'Why' }), { name: 'PROB' }, role('policyError', { name: 'ERR' }), role('cost', { name: 'COST' })] },
+    'cl/3': { title: 'Three', fields: [
+      role('off', { name: 'OFF' }), { name: 'DO' }, role('run', { name: 'RAN' }), role('outcome', { name: 'ORIGIN', label: 'Origin' }),
+      role('rule', { name: 'RULE' }), role('policyError', { name: 'ERR' }), { name: 'ORD' }, role('cost', { name: 'COST' })] },
+    'cl/90': { title: 'Ninety', fields: [role('off', { name: 'OFF' }), { name: 'DO' }, { name: 'KMI' }, { name: 'KERR' }, { name: 'HOST' }, { name: 'NC' }, { name: 'FWD' }, role('outcome', { name: 'FAIL', label: 'Fail', bad: ['1'] })] },
+  },
+  insights: [
+    { provider: 'cl/1', when: { GO: '1' }, severity: 'warn', text: 'held back' },
+    { provider: 'cl/0', when: { RAN: '1', ERR: ['E1', 'E2'] }, severity: 'critical', text: 'ran with a policy error' },
+  ],
+};
+
+export function cloudletDataset(T, { n = 1200, seed = 3 } = {}) {
+  const { r } = makeTools(T);
+  const rand = rng(seed);
+  const pick = (a) => a[Math.floor(rand() * a.length)];
+  const rules = ['1c3f7bfda1e86466', 'bc31c0619df0a48', '6ba35485ff970cef', '1'];
+  const runOrOff = () => {
+    const off = pick(['', '', '', 'm', 'q']);
+    const ran = off ? '0' : pick(['1', '1', '0']);
+    return { off, ran, rule: ran === '1' ? pick(rules) : '' };
+  };
+  const cost = () => `#${pick(['0', '12', '109091', '41712', '7'])}${rand() < 0.1 ? ',3' : ''}`;
+  const e0 = () => { const x = runOrOff(); return `//0/${x.off}/1/${x.ran}/${x.rule}/${pick(['-', '-', '-', 'E1', 'E2'])}/${cost()}`; };
+  const e1 = () => { const x = runOrOff(); return `//1/${x.off}/1/${x.ran}/${x.rule}/${pick(['lbl_a', 'lbl%2Fb'])}/${pick(['0', '1'])}/${pick(['', 'c', 'n', 'p'])}/${pick(['-1', '0', '50.5', '100'])}/-/${cost()}`; };
+  const e3 = () => { const x = runOrOff(); return `//3/${x.off}/1/${x.ran}/${x.ran === '1' ? pick(['Origin1', '']) : ''}/${x.rule}/-/${pick(['0', '1', '3'])}/${cost()}`; };
+  const e90 = () => `//90/${pick(['', 'vp'])}/1/${pick(['0', '1'])}/${pick(['', '0:failed'])}/door.example.com/0/1/${pick(['0', '1'])}/`;
+  const lines = [];
+  let t = 1700000000;
+  for (let i = 0; i < n; i++) {
+    t += rand() * 2;
+    const parts = [];
+    const v = pick([() => e0(), () => e1(), () => e3(), () => e1() + e0(), () => e3() + e1(), () => e90(), null, null]);
+    if (v) parts.push(`cl=${v()}`);
+    if (rand() < 0.15) parts.push(`cl=${e0()}`); // a second "cl" part on the same line
+    if (rand() < 0.3) parts.push(`nsx=//aa/${pick(['1', '0', '3'])}/x`);
+    const gfa = parts.length ? parts.join(';') : '-';
+    lines.push(r({ ts: t.toFixed(3), ip: `203.0.113.${i % 40}`, status: pick(['200', '200', '302', '403', '404', '503']), gfa, uri: '/p' }));
+  }
+  return lines;
+}

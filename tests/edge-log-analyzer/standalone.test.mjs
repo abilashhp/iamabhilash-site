@@ -20,8 +20,9 @@ test('standalone build strips site-only blocks and rewrites title and PDF link',
 
 test('standalone build carries no GFA section', () => {
   const out = toStandalone(site);
-  assert.doesNotMatch(out, /gfa|ghost fact/i);
+  assert.doesNotMatch(out, /gfa|ghost fact|cloudlet/i);
   assert.match(site, /id="gfaCard"/); // the site keeps it
+  assert.match(site, /id="cloudletCard"/);
 });
 
 test('standalone build removes only the marked blocks', () => {
