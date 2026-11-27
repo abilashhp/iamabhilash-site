@@ -138,11 +138,15 @@ import Layout from '../../layouts/Layout.astro';
     let fundOrder = 'amc';
     try { if (localStorage.getItem('mfFundOrder') === 'category') fundOrder = 'category'; } catch { /* storage off */ }
     const fundSort = () => (fundOrder === 'category' ? byCategory : byName);
-    function categorySummary(rows) {
+    // Per-portfolio category filter: portfolio id -> category label (absent = all funds).
+    const catFilter = new Map();
+    // The summary chips are buttons: click one to list only that category, again to list all.
+    function categorySummary(rows, pid, active) {
         const counts = new Map();
         for (const r of rows) if (r.category) counts.set(r.category.label, { cat: r.category, n: (counts.get(r.category.label)?.n || 0) + 1 });
-        return [...counts.values()].sort((a, b) => catRank(a.cat) - catRank(b.cat) || a.cat.label.localeCompare(b.cat.label))
-            .map((x) => `${catBadge(x.cat)}<b class="catn">×${esc(x.n)}</b>`).join(' ');
+        const chips = [...counts.values()].sort((a, b) => catRank(a.cat) - catRank(b.cat) || a.cat.label.localeCompare(b.cat.label))
+            .map((x) => `<button type="button" class="chip ${esc(x.cat.label === active ? 'on' : '')}" data-catfilter="${esc(pid)}" data-cat="${esc(x.cat.label)}" aria-pressed="${esc(x.cat.label === active)}" title="${esc(x.cat.label === active ? 'Show all funds' : `Show only ${x.cat.label} funds`)}">${catBadge(x.cat)}<b class="catn">×${esc(x.n)}</b></button>`).join('');
+        return chips + (active ? `<button type="button" class="btn sm clearcat" data-catfilter="${esc(pid)}" data-cat="">Show all ${esc(rows.length)}</button>` : '');
     }
     let portfolios = [], results = [], editing = null, draftFunds = [], me = null, siEmail = '', lastRunInfo = null;
 
@@ -290,7 +294,6 @@ import Layout from '../../layouts/Layout.astro';
                     <div>
                         <div class="pname">${esc(p.name)}</div>
                         <div class="small">alerts to ${esc(p.owner)} · step ${esc(p.thresholdPct)}% · rebound alerts ${p.reboundAlerts ? 'on' : 'off'}</div>
-                        <div class="catsum" data-catsum="${esc(p.id)}"></div>
                     </div>
                     <div class="row">
                         <button class="btn sm" data-edit="${esc(p.id)}">Edit</button>
@@ -298,14 +301,19 @@ import Layout from '../../layouts/Layout.astro';
                         <button class="btn sm danger" data-del="${esc(p.id)}">Delete</button>
                     </div>
                 </div>
+                <div class="catsum" data-catsum="${esc(p.id)}"></div>
                 <div class="scroll"><table class="tbl" data-rows="${esc(p.id)}">
                     <thead><tr><th>Fund</th><th class="num">Latest NAV</th><th class="num">52-week high</th><th class="num">Down</th><th>Status</th><th class="num">Up from low</th></tr></thead>
                     <tbody></tbody>
                 </table></div>
             </section>`).join('') || '<p class="hint">No portfolios yet — add one with “+ New portfolio”.</p>';
         for (const p of portfolios) {
-            const rows = [...(byId.get(p.id) || { rows: [] }).rows].sort(fundSort());
-            document.querySelector(`[data-catsum="${CSS.escape(p.id)}"]`).innerHTML = categorySummary(rows);
+            const all = [...(byId.get(p.id) || { rows: [] }).rows].sort(fundSort());
+            // A filter whose category is no longer in the portfolio (fund removed) is dropped.
+            if (catFilter.has(p.id) && !all.some((r) => r.category && r.category.label === catFilter.get(p.id))) catFilter.delete(p.id);
+            const active = catFilter.get(p.id) || '';
+            const rows = active ? all.filter((r) => r.category && r.category.label === active) : all;
+            document.querySelector(`[data-catsum="${CSS.escape(p.id)}"]`).innerHTML = categorySummary(all, p.id, active);
             document.querySelector(`[data-rows="${CSS.escape(p.id)}"] tbody`).innerHTML = rows.map((r) => `
                 <tr>
                     <td>${esc(r.schemeName)}<div class="small">${esc(r.schemeCode)} ${r.error ? '' : catBadge(r.category)}</div></td>
@@ -441,6 +449,12 @@ import Layout from '../../layouts/Layout.astro';
     $('portfolios').addEventListener('click', async (e) => {
         const b = e.target.closest('button');
         if (!b) return;
+        if (b.dataset.catfilter !== undefined) {
+            const pid = b.dataset.catfilter, cat = b.dataset.cat;
+            if (!cat || catFilter.get(pid) === cat) catFilter.delete(pid); else catFilter.set(pid, cat);
+            render(lastRunInfo);
+            return;
+        }
         const p = portfolios.find((x) => x.id === (b.dataset.edit || b.dataset.test || b.dataset.del));
         if (!p) return;
         if (b.dataset.edit) { openEditor(p); $('editor').scrollIntoView({ behavior: 'smooth' }); }
@@ -521,8 +535,13 @@ label.check input { width: 16px; height: 16px; padding: 0; accent-color: #2563eb
 .cat.style { background: rgba(168,85,247,0.18); color: #d8b4fe; }
 .cat.equity { background: rgba(20,184,166,0.16); color: #5eead4; }
 .cat.pending { opacity: 0.6; }
-.catsum { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.catsum { margin: -4px 0 10px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .catn { font-size: 0.7rem; color: #94a3b8; margin-left: 2px; font-weight: 600; }
+.chip { display: inline-flex; align-items: center; background: none; border: 1px solid transparent; border-radius: 999px; padding: 1px 4px 1px 1px; cursor: pointer; font: inherit; color: inherit; }
+.chip .cat { margin-top: 0; }
+.chip:hover { border-color: #475569; }
+.chip.on { border-color: #60a5fa; background: rgba(96,165,250,0.12); }
+.btn.clearcat { padding: 2px 9px; font-size: 0.7rem; }
 .search { position: relative; margin-bottom: 10px; }
 .search input { width: 100%; }
 #searchResults { list-style: none; position: absolute; left: 0; right: 0; top: 100%; z-index: 10; background: #0f172a; border: 1px solid #334155; border-radius: 8px; max-height: 280px; overflow-y: auto; margin-top: 4px; }
