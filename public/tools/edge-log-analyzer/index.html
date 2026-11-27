@@ -153,6 +153,26 @@
   .chart-box { position: relative; height: 220px; }
   .chart-box.tall { height: 300px; }
 
+  /* Collapsible cards: the header stays, everything else hides. */
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .collapse-btn { padding: 4px 10px; font-size: 12px; font-weight: 600; }
+  .collapse-btn .chev { display: inline-block; transition: transform .15s; }
+  .card.collapsed .collapse-btn .chev { transform: rotate(-90deg); }
+  .card.collapsed .card-body { display: none; }
+
+  /* Ranked list (Top 5 Blocked / Error Endpoints): long endpoints wrap instead of colliding. */
+  .rank-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .rank-item { display: block; width: 100%; text-align: left; background: none; border: 1px solid transparent; border-radius: 7px; padding: 6px 8px; cursor: pointer; color: var(--text-primary); font: inherit; }
+  .rank-item:hover, .rank-item:focus-visible { border-color: var(--border); background: color-mix(in srgb, var(--serious) 6%, transparent); outline: none; }
+  .rank-top { display: flex; align-items: baseline; gap: 10px; }
+  .rank-label { flex: 1; min-width: 0; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .rank-count { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .rank-count small { font-weight: 500; color: var(--text-muted); margin-left: 4px; }
+  .rank-bar { height: 6px; margin-top: 5px; border-radius: 3px; background: var(--gridline); overflow: hidden; }
+  .rank-bar span { display: block; height: 100%; border-radius: 3px; background: var(--serious); }
+  .rank-empty { font-size: 13px; color: var(--text-muted); padding: 8px 0; }
+
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--gridline); }
   th { color: var(--text-muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .03em; cursor: pointer; user-select: none; }
@@ -379,8 +399,12 @@
     <p class="foot-note" id="groupByNote"></p>
   </div>
 
-  <div class="card">
-    <h2>Infrastructure Locations</h2>
+  <div class="card" id="infraCard">
+    <div class="card-head">
+      <h2>Infrastructure Locations</h2>
+      <button class="btn collapse-btn" type="button" data-collapse="infraCard" aria-expanded="true" aria-controls="infraBody"><span class="chev">▾</span> <span class="collapse-text">Collapse</span></button>
+    </div>
+    <div class="card-body" id="infraBody">
     <p class="hint">Edge IPs and forward-target IPs found in this file. Locations are off by default: "Look up locations" sends these IPs to a third-party geolocation API (geojs.io) and keeps doing so for files you load later in this tab. Client IPs are looked up only when you click "Look up" in the table below. Geolocation of Akamai IPs is approximate.</p>
     <div style="margin-bottom:10px;"><button class="btn" id="infraGeoBtn">Look up locations</button></div>
     <div class="grid-2">
@@ -392,6 +416,7 @@
         <div style="font-size:12px; color:var(--text-muted); text-transform:uppercase; letter-spacing:.04em; margin-bottom:6px;">Forward Target(s) — origin or parent tier</div>
         <div id="originLocationList" style="font-size:13px; line-height:1.8;">-</div>
       </div>
+    </div>
     </div>
   </div>
 
@@ -435,8 +460,8 @@
     </div>
     <div class="card">
       <h2>Top 5 Blocked / Error Endpoints</h2>
-      <p class="hint" id="failHint">4xx + 5xx responses by normalized endpoint (403/429 blocks included) — click a bar to see its lines</p>
-      <div class="chart-box"><canvas id="failChart"></canvas></div>
+      <p class="hint" id="failHint">4xx + 5xx responses by normalized endpoint (403/429 blocks included) — click an endpoint to see its lines</p>
+      <ol class="rank-list" id="failList"><li class="rank-empty">No 4xx/5xx responses.</li></ol>
     </div>
   </div>
 
@@ -1291,9 +1316,10 @@ function analyze(rLines, fLines) {
   }
   slowest.sort((a, b) => b.p95 - a.p95);
   const topSlow = slowest.slice(0, 10);
+  const failTotal = [...failByEp.values()].reduce((a, b) => a + b, 0) || 1;
   const topFail = [...failByEp.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([key, count]) => {
     const d = epDrill(key);
-    return { endpoint: key, count, drill: { rec: 'r', conds: [...d.conds, { field: RF.status, op: 'range', lo: 400, hi: 599 }] } };
+    return { endpoint: key, count, share: count / failTotal * 100, drill: { rec: 'r', conds: [...d.conds, { field: RF.status, op: 'range', lo: 400, hi: 599 }] } };
   });
 
   // per-client-IP detail (every IP, so search isn't limited to the top 12)
@@ -1466,7 +1492,7 @@ function analyze(rLines, fLines) {
     coverageGap,
     statusBuckets: { '2xx': statusBuckets['2xx'], '3xx': statusBuckets['3xx'], '4xx': statusBuckets['4xx'], '5xx': statusBuckets['5xx'] },
     statusHint: `${total} client-facing requests${sureRoute5xx ? ` (the 5xx slice includes ${sureRoute5xx} SureRoute probe error(s))` : ''} — click a slice to see its lines`,
-    failHint: '4xx + 5xx responses by normalized endpoint (403/429 blocks included) — click a bar to see its lines',
+    failHint: '4xx + 5xx responses by normalized endpoint (403/429 blocks included); % is the share of all 4xx/5xx — click an endpoint to see its lines',
     topFail,
     topSlow,
     ipTable,
@@ -1809,12 +1835,6 @@ const statusTimeChart = new Chart(document.getElementById('statusTimeChart'), {
     plugins: { legend: { position: 'bottom', labels: { color: colorVar('--text-secondary'), boxWidth: 10, padding: 14 } }, tooltip: { mode: 'index', intersect: false } },
     scales: { x: { grid: { display: false }, ticks: { color: tickColor, maxTicksLimit: 10 } }, y: { beginAtZero: true, grid: gridOpt, ticks: { color: tickColor, precision: 0 } } } }
 });
-const failChart = new Chart(document.getElementById('failChart'), {
-  type: 'bar',
-  data: { labels: [], datasets: [{ label: '4xx/5xx count', data: [], backgroundColor: colorVar('--serious'), borderRadius: { topLeft: 4, topRight: 4, bottomLeft: 0, bottomRight: 0 }, borderSkipped: false, maxBarThickness: 40 }] },
-  options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } },
-    scales: { x: { grid: { display: false }, ticks: { color: tickColor, autoSkip: false, maxRotation: 20 } }, y: { beginAtZero: true, grid: gridOpt, ticks: { color: tickColor, precision: 0 } } } }
-});
 const slowChart = new Chart(document.getElementById('slowChart'), {
   type: 'bar',
   data: { labels: [], datasets: [{ label: 'p95 latency (ms)', data: [], backgroundColor: colorVar('--series-1'), borderRadius: { topLeft: 0, topRight: 4, bottomLeft: 0, bottomRight: 4 }, borderSkipped: false }] },
@@ -1873,7 +1893,42 @@ function attachClick(chart, mode, handler) {
   chart.options.onHover = (evt) => { evt.native.target.style.cursor = hits(evt).length ? 'pointer' : 'default'; };
 }
 for (const c of [rpsChart, latChart, statusTimeChart, bandwidthChart]) attachClick(c, 'index', (i) => zoomToBin(i));
-attachClick(failChart, 'nearest', (i) => drillDown(chartDrills.fail[i], `4xx/5xx on ${failChart.data.labels[i]}`));
+// Top 5 Blocked / Error Endpoints is a ranked list rather than a chart: endpoints are
+// long, and as axis labels they overlapped. Each row wraps (2 lines, full text on hover).
+let failEndpoints = [];
+function renderFailList(topFail) {
+  failEndpoints = topFail.map(x => x.endpoint);
+  chartDrills.fail = topFail.map(x => x.drill);
+  const list = document.getElementById('failList');
+  if (!topFail.length) { list.innerHTML = '<li class="rank-empty">No 4xx/5xx responses.</li>'; return; }
+  const max = topFail.reduce((m, x) => Math.max(m, x.count), 0) || 1;
+  list.innerHTML = topFail.map((x, i) => `
+    <li><button type="button" class="rank-item" data-fail="${i}" title="${escapeHtml(x.endpoint)}">
+      <div class="rank-top"><span class="rank-label">${escapeHtml(x.endpoint)}</span><span class="rank-count">${escapeHtml(x.count.toLocaleString())}<small>${escapeHtml(x.share != null ? x.share.toFixed(1) + '%' : '')}</small></span></div>
+      <div class="rank-bar"><span style="width:${escapeHtml(Math.max(1, x.count / max * 100).toFixed(1))}%"></span></div>
+    </button></li>`).join('');
+}
+document.getElementById('failList').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-fail]');
+  if (b) drillDown(chartDrills.fail[+b.dataset.fail], `4xx/5xx on ${failEndpoints[+b.dataset.fail]}`);
+});
+
+// Collapsible cards (e.g. Infrastructure Locations); the choice is remembered per card.
+for (const btn of document.querySelectorAll('[data-collapse]')) {
+  const card = document.getElementById(btn.dataset.collapse);
+  const key = 'ela.collapsed.' + card.id;
+  const set = (collapsed) => {
+    card.classList.toggle('collapsed', collapsed);
+    btn.setAttribute('aria-expanded', String(!collapsed));
+    btn.querySelector('.collapse-text').textContent = collapsed ? 'Expand' : 'Collapse';
+  };
+  try { set(localStorage.getItem(key) === '1'); } catch (e) { /* storage unavailable */ }
+  btn.addEventListener('click', () => {
+    const collapsed = !card.classList.contains('collapsed');
+    set(collapsed);
+    try { localStorage.setItem(key, collapsed ? '1' : '0'); } catch (e) { /* this tab only */ }
+  });
+}
 attachClick(slowChart, 'nearest', (i) => drillDown(chartDrills.slow[i], slowChart.data.labels[i]));
 attachClick(cacheChart, 'nearest', (i) => drillDown(chartDrills.cache[i], `object status ${cacheChart.data.labels[i]}`));
 attachClick(contentTypeChart, 'nearest', (i) => drillDown(chartDrills.ct[i], `content-type ${contentTypeChart.data.labels[i]}`));
@@ -2157,10 +2212,7 @@ function renderAll(d) {
   chartDrills.status = d.timeline.t0 !== undefined;
   document.getElementById('statusHint').textContent = d.statusHint;
 
-  failChart.data.labels = d.topFail.map(x => x.endpoint);
-  failChart.data.datasets[0].data = d.topFail.map(x => x.count);
-  failChart.update();
-  chartDrills.fail = d.topFail.map(x => x.drill);
+  renderFailList(d.topFail);
   document.getElementById('failHint').textContent = d.failHint;
 
   contentTypeChart.data.labels = d.contentType.map(x => x.label);
