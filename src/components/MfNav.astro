@@ -1,0 +1,27 @@
+---
+// The bar linking the MF tools. `active` is the current page's slug.
+const { active } = Astro.props;
+const links = [
+    ['mf-alerts', 'Alerts'],
+    ['mf-dashboard', 'Dashboard'],
+    ['mf-analyzer', 'Overlap & returns'],
+    ['mf-scorecard', 'Scorecard'],
+    ['mf-stp', 'STP planner'],
+];
+---
+<nav class="mfnav">
+    <a href="/tools" class="mfnav-back">← Tools</a>
+    <div class="mfnav-links">
+        {links.map(([slug, label]) => <a href={`/tools/${slug}`} class={slug === active ? 'on' : ''} aria-current={slug === active ? 'page' : undefined}>{label}</a>)}
+    </div>
+</nav>
+
+<style is:global>
+.mfnav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 40px; min-height: 52px; background: rgba(9,9,11,0.94); backdrop-filter: blur(12px); border-bottom: 1px solid rgba(255,255,255,0.06); position: sticky; top: 0; z-index: 50; flex-wrap: wrap; }
+.mfnav a { font-size: 0.85rem; color: #a1a1aa; text-decoration: none; }
+.mfnav a:hover { color: #e4e4e7; }
+.mfnav-links { display: flex; gap: 4px; flex-wrap: wrap; }
+.mfnav-links a { padding: 6px 10px; border-radius: 8px; }
+.mfnav-links a.on { color: #f1f5f9; background: rgba(96,165,250,0.15); }
+@media (max-width: 720px) { .mfnav { padding: 6px 14px; } .mfnav-links a { padding: 5px 7px; font-size: 0.8rem; } }
+</style>

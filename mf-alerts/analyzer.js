@@ -372,13 +372,35 @@ export function equityWeights(holdings) {
   return m;
 }
 
+// AMCs label industries differently (AMFI's "IT - Software" vs the NIC
+// "Computer Software: Programming, Consultancy…"); common variants are folded
+// into AMFI's names, footnote marks dropped. Unknown names pass through.
+const SECTOR_SYNONYMS = [
+  [/auto\s*(mobile\s*)?(component|ancillar)/i, 'Auto Components'],
+  [/computer|software|\bit\b\s*[-–]?\s*(services|software)?|information technology/i, 'IT - Software'],
+  [/\bbank/i, 'Banks'],
+  [/pharma|drug|biotech/i, 'Pharmaceuticals & Biotechnology'],
+  [/automobile|motor vehicle|passenger car/i, 'Automobiles'],
+  [/insurance/i, 'Insurance'],
+  [/petroleum|refiner/i, 'Petroleum Products'],
+  [/telecom/i, 'Telecom - Services'],
+  [/electric (power|utilit)|^power\b|power generation/i, 'Power'],
+  [/cement/i, 'Cement & Cement Products'],
+];
+export function canonicalSector(name) {
+  const clean = String(name || '').replace(/[#*^~$@]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean) return 'Unclassified';
+  for (const [re, label] of SECTOR_SYNONYMS) if (re.test(clean)) return label;
+  return clean;
+}
+
 // Industry -> weight (equity rescaled to 100). Industry names are matched case-
 // and punctuation-insensitively; the first spelling seen is kept for display.
 export function sectorWeights(holdings) {
   const total = holdings.reduce((a, h) => a + h.pct, 0);
   const m = new Map(), label = new Map();
   for (const h of holdings) {
-    const raw = h.industry || 'Unclassified';
+    const raw = canonicalSector(h.industry);
     const key = raw.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() || 'unclassified';
     if (!label.has(key)) label.set(key, raw);
     m.set(key, (m.get(key) || 0) + (total > 0 ? h.pct / total * 100 : 0));

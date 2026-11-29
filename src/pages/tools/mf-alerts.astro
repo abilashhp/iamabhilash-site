@@ -1,12 +1,11 @@
 ---
 import Layout from '../../layouts/Layout.astro';
+import MfNav from '../../components/MfNav.astro';
 ---
 
 <Layout title="MF Drawdown Alerts — iamabhilash.in" description="Mutual fund drawdown alerts." noindex>
 
-<nav>
-    <a href="/tools" class="nav-back">← Tools</a>
-</nav>
+<MfNav active="mf-alerts" />
 
 <div class="page">
     <header class="page-hdr">
@@ -62,7 +61,6 @@ import Layout from '../../layouts/Layout.astro';
             <button id="newBtn" class="btn primary">+ New portfolio</button>
             <button id="refreshBtn" class="btn">Refresh NAVs</button>
             <button id="runBtn" class="btn">Check now &amp; send alerts</button>
-            <a class="btn" href="/tools/mf-analyzer">Overlap &amp; rolling returns →</a>
         </div>
         <p id="appMsg" class="msg"></p>
 
@@ -603,9 +601,6 @@ import Layout from '../../layouts/Layout.astro';
 
 <!-- Global so it also styles the rows and buttons the script builds; it only loads on this page. -->
 <style is:global>
-nav { display: flex; align-items: center; justify-content: space-between; padding: 0 40px; height: 52px; background: rgba(9,9,11,0.94); backdrop-filter: blur(12px); border-bottom: 1px solid rgba(255,255,255,0.06); position: sticky; top: 0; z-index: 50; }
-.nav-back { font-size: 0.85rem; color: #a1a1aa; }
-.nav-back:hover { color: #e4e4e7; text-decoration: none; }
 .page { max-width: 1000px; margin: 0 auto; padding: 40px 24px 80px; }
 .page-hdr { text-align: center; margin-bottom: 28px; }
 h1 { font-size: 1.75rem; font-weight: 800; letter-spacing: -0.03em; margin-bottom: 8px; background: linear-gradient(135deg, #60a5fa, #a78bfa); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
@@ -709,5 +704,5 @@ input.taginput { width: 110px; padding: 2px 8px; font-size: 0.72rem; border-radi
 #searchResults { list-style: none; position: absolute; left: 0; right: 0; top: 100%; z-index: 10; background: #0f172a; border: 1px solid #334155; border-radius: 8px; max-height: 280px; overflow-y: auto; margin-top: 4px; }
 #searchResults li { padding: 8px 11px; font-size: 0.82rem; cursor: pointer; color: #e2e8f0; border-bottom: 1px solid rgba(51,65,85,0.5); }
 #searchResults li:hover { background: #1e293b; }
-@media (max-width: 640px) { nav { padding: 0 20px; } .grid { grid-template-columns: 1fr; } }
+@media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
 </style>

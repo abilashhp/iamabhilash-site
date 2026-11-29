@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   navSeries, rollingReturns, rollingStats, blendRolling, parseCsv, parseTerCsv, normFundName, matchTer, expenseDrag,
   isEquityIsin, detectHoldingsTable, detectPortfolioMonth, extractHoldings, validateHoldings, equityWeights, sectorWeights,
-  combineWeights, overlap, validateAnalyzerSettings, splitFundName, nameScore, matchSheet, confidentMatch, sheetTitles,
+  combineWeights, overlap, validateAnalyzerSettings, splitFundName, nameScore, canonicalSector, matchSheet, confidentMatch, sheetTitles,
 } from '../../mf-alerts/analyzer.js';
 
 const DAY = 86400000;
@@ -220,4 +220,14 @@ test('weights over 100% (another table reusing the column) are ignored', () => {
   const rows = [['Name', 'ISIN', 'Industry', '% to Net Assets'], ['A', 'INE040A01034', 'Banks', 0.5], ['B', 'INE002A01018', 'Oil', 0.4], ['Written off', 'INE975G08140', '', 372.15]];
   const x = extractHoldings(rows, detectHoldingsTable(rows));
   assert.deepEqual(x.holdings.map((h) => h.pct), [50, 40]);
+});
+
+test('industry names from different AMCs fold into AMFI\'s', () => {
+  assert.equal(canonicalSector('Computer Software: Programming, Consultancy and Related Activities'), 'IT - Software');
+  assert.equal(canonicalSector('IT - Software'), 'IT - Software');
+  assert.equal(canonicalSector('Banks'), 'Banks');
+  assert.equal(canonicalSector('Auto Components'), 'Auto Components');
+  assert.equal(canonicalSector('Movies & Entertainment ##'), 'Movies & Entertainment');
+  assert.equal(canonicalSector(''), 'Unclassified');
+  assert.equal(canonicalSector('Diversified FMCG'), 'Diversified FMCG');
 });

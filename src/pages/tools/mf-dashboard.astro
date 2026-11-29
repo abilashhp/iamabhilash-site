@@ -1,0 +1,366 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import MfNav from '../../components/MfNav.astro';
+import '../../styles/mf-tools.css';
+---
+
+<Layout title="SIP portfolio dashboard — iamabhilash.in" description="Your mutual fund portfolio at a glance." noindex>
+<MfNav active="mf-dashboard" />
+
+<div class="page">
+    <header class="page-hdr">
+        <h1>SIP portfolio dashboard</h1>
+        <p class="sub">Load your CAS (CAMS / KFintech) or a CSV and see allocation by category, your look-through sector exposure, and the funds flagged for exit — in one view.</p>
+    </header>
+
+    <section id="gate" class="card narrow" hidden>
+        <div class="lbl">Sign in first</div>
+        <p class="hint">The MF tools use your MF Alerts sign-in.</p>
+        <a class="btn primary" href="/tools/mf-alerts">Sign in on MF Alerts</a>
+    </section>
+
+    <div id="app" hidden>
+        <section class="card" id="importCard">
+            <div class="row" style="justify-content:space-between;">
+                <h2>Import</h2>
+                <span class="small" id="savedNote"></span>
+            </div>
+            <div class="grid3" style="margin-top:8px;">
+                <div>
+                    <div class="lbl">CAS PDF</div>
+                    <input type="file" id="casFile" accept=".pdf,application/pdf">
+                    <input type="password" id="casPassword" placeholder="PDF password" autocomplete="off" style="margin-top:8px; width:100%;">
+                    <button class="btn primary" id="casRead" style="margin-top:8px;">Read CAS</button>
+                </div>
+                <div>
+                    <div class="lbl">Or a CSV</div>
+                    <input type="file" id="csvFile" accept=".csv,text/csv">
+                    <p class="foot">Columns (any order, header row): scheme code <i>or</i> ISIN <i>or</i> fund name; units <i>or</i> current value; optionally invested amount and monthly SIP.</p>
+                </div>
+                <div>
+                    <div class="lbl">Privacy</div>
+                    <p class="foot">The PDF is opened in your browser with the password you type; neither leaves it. Only fund-level figures are saved — scheme, units, value, cost, SIP, XIRR — never your name, PAN, address or email. Get a detailed CAS (with transactions) for SIP amounts and XIRR.</p>
+                </div>
+            </div>
+            <p class="msg" id="importMsg"></p>
+            <div id="preview" hidden>
+                <div class="scroll"><table class="tbl" id="previewTable"></table></div>
+                <div id="previewWarn"></div>
+                <div class="row end">
+                    <button class="btn" id="downloadText" hidden>Download the text that was read</button>
+                    <button class="btn" id="previewCancel">Cancel</button>
+                    <button class="btn primary" id="previewSave">Save as my portfolio</button>
+                </div>
+            </div>
+        </section>
+
+        <div id="dash" hidden>
+            <section class="card"><div class="kpis" id="kpis"></div><p class="foot" id="kpiNote"></p></section>
+
+            <section class="card">
+                <h2>Allocation by category</h2>
+                <p class="hint">AMFI/SEBI category of each fund, by current value.</p>
+                <div class="hbars" id="catBars"></div>
+            </section>
+
+            <section class="card">
+                <div class="row" style="justify-content:space-between;">
+                    <div><h2>Sector exposure (look-through)</h2><p class="hint" style="margin:0;">What you own underneath, from each fund's monthly portfolio, as a share of your total value.</p></div>
+                    <button class="btn" id="fetchHoldings">Fetch holdings from AMC websites</button>
+                </div>
+                <p class="msg" id="sectorNote"></p>
+                <div class="two">
+                    <div><div class="lbl">Sectors</div><div class="hbars" id="sectorBars"></div></div>
+                    <div><div class="lbl">Largest stocks</div><div class="hbars" id="stockBars"></div></div>
+                </div>
+                <div id="fetchList"></div>
+            </section>
+
+            <section class="card">
+                <h2>Flagged for exit</h2>
+                <p class="hint">Your own marks (a fund you mark below, or an “Exit” tag in MF Alerts) and automatic warnings: trailing Nifty 50 in most 3-year windows, expensive for a direct plan, heavy overlap with another fund you hold, NAV no longer updating, or a very small position.</p>
+                <div id="flags"></div>
+            </section>
+
+            <section class="card">
+                <h2>Your funds</h2>
+                <div class="scroll"><table class="tbl" id="funds"></table></div>
+            </section>
+        </div>
+    </div>
+</div>
+
+<script>
+import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { $, esc, pct, inr, setMsg, requireSignIn, api, fetchNavs, staleCodes, loadTer, terOf, shortName, resolveByName, fetchAmcHoldings, BENCH } from '../../lib/mf-client.js';
+import { parseCsv, rollingReturns, equityWeights, overlap, sectorWeights } from '../../../mf-alerts/analyzer.js';
+import { parseCasLines, parseSummaryLines, xirr, schemeCashflows, activeSip, parseHoldingsCsvRows, exitFlags } from '../../../mf-alerts/portfolio-import.js';
+
+let doc = null, portfolios = [], analyzer = null, navs = new Map(), terRows = null, holdings = {}, pending = null, lastText = '';
+
+// ---------- import: CAS PDF ----------
+// pdf.js text items -> lines: items sharing a baseline (±2pt) in x order.
+async function pdfLines(data, password) {
+    const pdfjs = await import('pdfjs-dist');
+    pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+    const pdf = await pdfjs.getDocument({ data, password }).promise;
+    const lines = [];
+    for (let p = 1; p <= pdf.numPages; p++) {
+        const items = (await (await pdf.getPage(p)).getTextContent()).items.filter((i) => i.str && i.str.trim());
+        items.sort((a, b) => b.transform[5] - a.transform[5] || a.transform[4] - b.transform[4]);
+        let cur = [], y = null;
+        for (const it of items) {
+            if (y !== null && Math.abs(it.transform[5] - y) > 2) { lines.push(cur); cur = []; }
+            if (!cur.length) y = it.transform[5];
+            cur.push(it);
+        }
+        if (cur.length) lines.push(cur);
+    }
+    return lines.map((l) => l.sort((a, b) => a.transform[4] - b.transform[4]).map((i) => i.str.trim()).join(' '));
+}
+$('casRead').addEventListener('click', async () => {
+    const file = $('casFile').files[0];
+    if (!file) { setMsg($('importMsg'), 'Choose your CAS PDF first.', 'err'); return; }
+    setMsg($('importMsg'), 'Opening the PDF…');
+    let lines;
+    try { lines = await pdfLines(new Uint8Array(await file.arrayBuffer()), $('casPassword').value); }
+    catch (err) {
+        setMsg($('importMsg'), err && err.name === 'PasswordException' ? ($('casPassword').value ? 'Wrong password for this PDF.' : 'This PDF needs its password.') : `Couldn't read the PDF: ${err.message}`, 'err');
+        return;
+    }
+    $('casPassword').value = '';
+    lastText = lines.join('\n');
+    const parsed = parseCasLines(lines);
+    let schemes = parsed.schemes.filter((s) => (s.units || 0) > 0.0005 || (s.value || 0) > 0);
+    const summary = !schemes.length;
+    if (summary) schemes = parseSummaryLines(lines);
+    if (!schemes.length) { setMsg($('importMsg'), 'No funds found in this PDF. Is it a CAMS/KFintech CAS? You can download the text that was read to check.', 'err'); showPreview([], ['No funds found.']); return; }
+    setMsg($('importMsg'), 'Matching funds to AMFI scheme codes…');
+    let map = {};
+    try { map = await api('amfi/isin?isins=' + [...new Set(schemes.map((s) => s.isin))].join(',')); } catch (err) { setMsg($('importMsg'), `AMFI lookup failed: ${err.message}`, 'err'); }
+    // One position per scheme (a scheme can sit in several folios).
+    const byCode = new Map(), warnings = [...parsed.warnings];
+    let fullHistory = true;
+    const allFlows = [];
+    for (const s of schemes) {
+        const m = map[s.isin];
+        if (!m) { warnings.push(`${s.name || s.isin}: ISIN ${s.isin} isn't in AMFI's current list (merged or closed?) — left out.`); continue; }
+        const flows = summary ? null : schemeCashflows(s);
+        if (!flows) fullHistory = false; else allFlows.push(...flows);
+        const p = byCode.get(m.code) || { schemeCode: m.code, schemeName: m.name, units: 0, value: 0, cost: 0, sip: 0, flows: [], partial: false };
+        p.units += s.units || 0; p.value += s.value || 0; p.cost += s.cost || 0;
+        p.sip += (summary ? null : activeSip(s, parsed.period && parsed.period.to)) || 0;
+        if (flows) p.flows.push(...flows); else p.partial = true;
+        byCode.set(m.code, p);
+    }
+    const positions = [...byCode.values()].map((p) => ({
+        schemeCode: p.schemeCode, schemeName: p.schemeName, units: p.units || null, value: p.value || null, cost: p.cost || null, sip: p.sip || null,
+        xirr: p.partial ? null : xirr(p.flows),
+    }));
+    pending = { positions, source: summary ? 'CAS (summary)' : 'CAS', asOf: (parsed.period && parsed.period.to) || null, portfolioXirr: fullHistory && allFlows.length ? xirr(allFlows) : null };
+    if (!summary && !fullHistory) warnings.push('XIRR needs every fund\'s full history — this statement starts after some purchases, so XIRR is left out for those funds (request a CAS from your first investment).');
+    setMsg($('importMsg'), `Found ${positions.length} fund(s)${summary ? ' (summary statement — no transactions, so no SIP amounts or XIRR)' : ''}. Check, then save.`, 'ok');
+    showPreview(positions, warnings);
+});
+
+// ---------- import: CSV ----------
+$('csvFile').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    lastText = '';
+    const { rows, errors } = parseHoldingsCsvRows(parseCsv(await file.text()));
+    if (!rows.length) { setMsg($('importMsg'), errors[0] || 'No rows found.', 'err'); return; }
+    setMsg($('importMsg'), 'Matching funds…');
+    const warnings = [...errors];
+    let map = {};
+    const isins = rows.filter((r) => !r.schemeCode && r.isin).map((r) => r.isin);
+    if (isins.length) { try { map = await api('amfi/isin?isins=' + isins.join(',')); } catch (err) { warnings.push(`AMFI lookup failed: ${err.message}`); } }
+    const positions = [];
+    for (const r of rows) {
+        let code = r.schemeCode, name = r.name;
+        if (!code && r.isin && map[r.isin]) ({ code, name } = map[r.isin]);
+        if (!code && r.name) { const hit = await resolveByName(r.name).catch(() => null); if (hit) ({ schemeCode: code, schemeName: name } = hit); }
+        if (!code) { warnings.push(`${r.name || r.isin}: couldn't find its AMFI scheme code — add a scheme code column.`); continue; }
+        positions.push({ schemeCode: String(code), schemeName: name || `Scheme ${code}`, units: r.units, value: r.value, cost: r.cost, sip: r.sip, xirr: null });
+    }
+    pending = { positions, source: 'CSV', asOf: new Date().toISOString().slice(0, 10), portfolioXirr: null };
+    setMsg($('importMsg'), `Found ${positions.length} fund(s). Check, then save.`, 'ok');
+    showPreview(positions, warnings);
+    e.target.value = '';
+});
+
+function showPreview(positions, warnings) {
+    $('preview').hidden = false;
+    $('downloadText').hidden = !lastText;
+    $('previewTable').innerHTML = `<thead><tr><th>Fund</th><th class="num">Units</th><th class="num">Value</th><th class="num">Invested</th><th class="num">Monthly SIP</th><th class="num">XIRR</th></tr></thead><tbody>`
+        + positions.map((p) => `<tr><td><div class="fname">${esc(shortName(p.schemeName))}</div><div class="fmeta">${esc(p.schemeCode)}</div></td><td class="num">${esc(p.units ? p.units.toFixed(3) : '—')}</td><td class="num">${esc(inr(p.value))}</td><td class="num">${esc(inr(p.cost))}</td><td class="num">${esc(p.sip ? inr(p.sip) : '—')}</td><td class="num">${esc(pct(p.xirr))}</td></tr>`).join('') + '</tbody>';
+    $('previewWarn').innerHTML = warnings.map((w) => `<p class="msg err">${esc(w)}</p>`).join('');
+    $('previewSave').disabled = !positions.length;
+}
+$('previewCancel').addEventListener('click', () => { $('preview').hidden = true; pending = null; setMsg($('importMsg'), ''); });
+$('downloadText').addEventListener('click', () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([lastText], { type: 'text/plain' }));
+    a.download = 'cas-text.txt'; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+$('previewSave').addEventListener('click', async () => {
+    try {
+        doc = await api('dashboard', { method: 'POST', body: JSON.stringify({ ...pending, exitMarks: doc.exitMarks }) });
+        $('preview').hidden = true; pending = null; lastText = '';
+        setMsg($('importMsg'), 'Saved.', 'ok');
+        await refresh();
+    } catch (err) { setMsg($('importMsg'), err.message, 'err'); }
+});
+
+// ---------- dashboard ----------
+function computeFunds() {
+    const stale = staleCodes(navs);
+    const bench = navs.get(BENCH.schemeCode)?.series || [];
+    const benchRoll = new Map(rollingReturns(bench, 3).map((p) => [p.t, p.r]));
+    const marksFromAlerts = new Set(portfolios.flatMap((p) => p.funds.filter((f) => (f.tags || []).some((t) => /^exit$/i.test(t))).map((f) => String(f.schemeCode))));
+    const funds = doc.positions.map((p) => {
+        const n = navs.get(p.schemeCode) || { series: [] };
+        const last = n.series[n.series.length - 1];
+        const value = p.units && last ? p.units * last.nav : p.value || 0;
+        // Lagging: 3-year windows ending in the last 3 years.
+        const roll = rollingReturns(n.series, 3).filter((x) => last && x.t >= last.t - 3 * 365.25 * 86400000 && benchRoll.has(x.t));
+        const diffs = roll.map((x) => x.r - benchRoll.get(x.t)).sort((a, b) => a - b);
+        return {
+            ...p, value, valueFromUnits: !!(p.units && last), category: n.category, stale: stale.has(p.schemeCode) && n.series.length > 0,
+            navError: n.error, latestDate: last ? last.t : null,
+            beatShare: roll.length >= 60 ? diffs.filter((d) => d > 0).length / diffs.length : null,
+            medianVsBench: diffs.length ? diffs[Math.floor(diffs.length / 2)] : 0,
+            ter: terRows ? terOf(terRows, p.schemeName) : null, index: n.category?.kind === 'index',
+            marked: !!doc.exitMarks[p.schemeCode] || marksFromAlerts.has(p.schemeCode), markedInAlerts: marksFromAlerts.has(p.schemeCode),
+        };
+    });
+    const total = funds.reduce((a, f) => a + f.value, 0);
+    for (const f of funds) f.weight = total ? f.value / total : null;
+    // Heaviest stock overlap with another held fund.
+    const w = new Map(funds.filter((f) => holdings[f.schemeCode]).map((f) => [f.schemeCode, equityWeights(holdings[f.schemeCode].holdings)]));
+    for (const f of funds) {
+        if (!w.has(f.schemeCode)) { f.overlap = null; continue; }
+        let best = null;
+        for (const g of funds) if (g !== f && w.has(g.schemeCode)) { const o = overlap(w.get(f.schemeCode), w.get(g.schemeCode)).pct; if (!best || o > best.pct) best = { with: shortName(g.schemeName), pct: o }; }
+        f.overlap = best;
+    }
+    for (const f of funds) f.flags = exitFlags(f);
+    return { funds, total };
+}
+
+function bars(el, items, total, { range = null } = {}) {
+    const max = Math.max(...items.map((x) => x.share), 0.0001);
+    el.innerHTML = items.map((x) => `<div class="hbar" title="${esc(x.title || x.label)}"><span class="bl">${esc(x.label)}</span><span class="bt"><i style="width:${esc((x.share / max * 100).toFixed(1))}%"></i></span><span class="bv">${esc(x.text ?? pct(x.share))}</span><span class="bx">${esc(x.sub ?? inr(x.share * total))}</span></div>`).join('') || '<p class="small">Nothing to show yet.</p>';
+}
+
+function render() {
+    const { funds, total } = computeFunds();
+    $('dash').hidden = !funds.length;
+    $('savedNote').textContent = doc.positions.length ? `Saved: ${doc.positions.length} funds from ${doc.source || 'import'}${doc.asOf ? ` (as of ${doc.asOf})` : ''}` : 'Nothing saved yet.';
+    if (!funds.length) return;
+
+    // KPIs
+    const cost = funds.reduce((a, f) => a + (f.cost || 0), 0), sip = funds.reduce((a, f) => a + (f.sip || 0), 0);
+    const gain = cost ? total - cost : null;
+    const flagged = funds.filter((f) => f.flags.some((x) => x.severity === 'exit')).length, review = funds.filter((f) => !f.flags.some((x) => x.severity === 'exit') && f.flags.some((x) => x.severity === 'review')).length;
+    $('kpis').innerHTML = [
+        ['Current value', inr(total), `${funds.length} funds`],
+        ['Invested', cost ? inr(cost) : '—', cost ? `gain ${inr(gain)} (${pct(gain / cost)})` : 'not in the import'],
+        ['XIRR', pct(doc.portfolioXirr), doc.portfolioXirr === null ? 'needs a full-history detailed CAS' : 'whole portfolio, since first investment'],
+        ['Monthly SIPs', sip ? inr(sip) : '—', sip ? `${funds.filter((f) => f.sip).length} active SIPs` : 'from a detailed CAS or a CSV column'],
+        ['Flagged', `${flagged} exit · ${review} review`, 'see below'],
+    ].map(([k, v, s]) => `<div class="kpi"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`).join('');
+    const fromImport = funds.filter((f) => !f.valueFromUnits).length;
+    $('kpiNote').textContent = `Values use the latest AMFI NAV × your units${fromImport ? `; ${fromImport} fund(s) without units use the value from the import (${doc.asOf || 'import date'})` : ''}.`;
+
+    // Category allocation
+    const cats = new Map();
+    for (const f of funds) { const k = f.category ? f.category.label : 'Unknown'; cats.set(k, (cats.get(k) || 0) + f.value); }
+    bars($('catBars'), [...cats.entries()].sort((a, b) => b[1] - a[1]).map(([label, v]) => ({ label, share: v / total })), total);
+
+    // Look-through sectors and stocks (share of total value). Coverage below 100%
+    // gives a range: covered funds only … assuming the rest look the same.
+    const covered = funds.filter((f) => holdings[f.schemeCode]);
+    const cov = covered.reduce((a, f) => a + f.value, 0) / (total || 1);
+    const sec = new Map(), stk = new Map(), names = new Map();
+    for (const f of covered) {
+        const hs = holdings[f.schemeCode].holdings;
+        for (const [k, v] of sectorWeights(hs)) sec.set(k, (sec.get(k) || 0) + f.value / total * v / 100 * (hs.reduce((a, h) => a + h.pct, 0) / 100));
+        for (const h of hs) { stk.set(h.isin, (stk.get(h.isin) || 0) + f.value / total * h.pct / 100); names.set(h.isin, h.name || h.isin); }
+    }
+    const fmtRange = (s) => (cov < 0.995 && cov > 0 ? `${(s * 100).toFixed(1)}–${(s / cov * 100).toFixed(1)}%` : pct(s));
+    bars($('sectorBars'), [...sec.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([label, s]) => ({ label, share: s, text: fmtRange(s), sub: inr(s * total) })), total);
+    bars($('stockBars'), [...stk.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([isin, s]) => ({ label: names.get(isin), share: s, text: fmtRange(s), sub: inr(s * total) })), total);
+    setMsg($('sectorNote'), !covered.length ? 'No holdings yet — fetch them from the AMC websites (or upload files on the Overlap & returns page).'
+        : `Based on ${covered.length} of ${funds.length} funds (${Math.round(cov * 100)}% of your value)${cov < 0.995 ? '; ranges run from those funds alone to assuming the rest look the same' : ''}. Non-equity (debt, cash) isn't shown.`);
+
+    // Exit flags
+    const flaggedFunds = funds.filter((f) => f.flags.length).sort((a, b) => rank(a) - rank(b));
+    $('flags').innerHTML = flaggedFunds.length ? `<div class="scroll"><table class="tbl"><tbody>${flaggedFunds.map((f) => `
+        <tr><td><div class="fname">${esc(shortName(f.schemeName))}</div><div class="fmeta">${esc([f.category && f.category.label, `${pct(f.weight)} of portfolio`].filter(Boolean).join(' · '))}</div></td>
+        <td>${f.flags.map((x) => `<span class="sev ${esc(x.severity)}">${esc(x.severity === 'exit' ? 'Exit' : x.severity === 'review' ? 'Review' : 'Note')}</span><span class="small">${esc(x.text)}</span><br>`).join('')}</td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="small">Nothing flagged.</p>';
+
+    // Funds table
+    $('funds').innerHTML = `<thead><tr><th>Fund</th><th class="num">Value</th><th class="num">Weight</th><th class="num">Monthly SIP</th><th class="num">XIRR</th><th class="num">TER</th><th>Flags</th><th>Exit</th></tr></thead><tbody>`
+        + [...funds].sort((a, b) => b.value - a.value).map((f) => `<tr>
+            <td><div class="fname">${esc(shortName(f.schemeName))}</div><div class="fmeta">${esc([f.category && f.category.label, f.schemeCode, f.navError ? 'NAV unavailable' : ''].filter(Boolean).join(' · '))}</div></td>
+            <td class="num">${esc(inr(f.value))}</td><td class="num">${esc(pct(f.weight))}</td><td class="num">${esc(f.sip ? inr(f.sip) : '—')}</td>
+            <td class="num">${esc(pct(f.xirr))}</td><td class="num">${esc(f.ter === null ? '—' : f.ter.toFixed(2) + '%')}</td>
+            <td>${f.flags.map((x) => `<span class="sev ${esc(x.severity)}" title="${esc(x.text)}">${esc(x.kind)}</span>`).join('')}</td>
+            <td><label class="row small"><input type="checkbox" data-mark="${esc(f.schemeCode)}" ${f.marked ? 'checked' : ''} ${f.markedInAlerts ? 'disabled title="Tagged Exit in MF Alerts"' : ''}> exit</label></td></tr>`).join('') + '</tbody>';
+}
+const rank = (f) => (f.flags.some((x) => x.severity === 'exit') ? 0 : f.flags.some((x) => x.severity === 'review') ? 1 : 2);
+
+$('funds').addEventListener('change', async (e) => {
+    const code = e.target.dataset.mark;
+    if (!code) return;
+    if (e.target.checked) doc.exitMarks[code] = true; else delete doc.exitMarks[code];
+    render();
+    try { doc = await api('dashboard', { method: 'POST', body: JSON.stringify(doc) }); } catch (err) { setMsg($('importMsg'), `Couldn't save: ${err.message}`, 'err'); }
+});
+
+$('fetchHoldings').addEventListener('click', async () => {
+    const btn = $('fetchHoldings');
+    btn.disabled = true;
+    const funds = doc.positions.map((p) => ({ ...p, house: navs.get(p.schemeCode)?.house }));
+    const { results, saved } = await fetchAmcHoldings(funds, analyzer.holdings, (t) => setMsg($('sectorNote'), t));
+    for (const [code, d] of saved) holdings[code] = d;
+    $('fetchList').innerHTML = `<div class="scroll"><table class="tbl"><tbody>${doc.positions.map((p) => {
+        const r = results.get(p.schemeCode);
+        return r ? `<tr><td>${esc(shortName(p.schemeName))}</td><td class="small ${esc(r.state === 'saved' ? 'pos' : r.state === 'current' ? '' : 'warn')}">${esc(r.state)}: ${esc(r.note)}${r.state === 'review' || r.state === 'manual' || r.state === 'error' ? ' — finish it on the <a href="/tools/mf-analyzer">Overlap &amp; returns</a> page.' : ''}</td></tr>` : '';
+    }).join('')}</tbody></table></div>`;
+    btn.disabled = false;
+    render();
+});
+
+async function refresh() {
+    const codes = doc.positions.map((p) => p.schemeCode);
+    if (!codes.length) { render(); return; }
+    setMsg($('importMsg'), 'Loading NAVs…');
+    const [n] = await Promise.all([
+        fetchNavs([...codes, BENCH.schemeCode], (d, t) => setMsg($('importMsg'), `Loading NAVs… ${d} of ${t}`)),
+        loadTer().then((r) => { terRows = r; }).catch(() => { terRows = null; }),
+        (async () => { const want = codes.filter((c) => analyzer.holdings[c] && !holdings[c]); if (want.length) Object.assign(holdings, await api('holdings?codes=' + want.join(','))); })().catch(() => {}),
+    ]);
+    navs = n;
+    setMsg($('importMsg'), '');
+    render();
+}
+
+(async () => {
+    if (!(await requireSignIn())) return;
+    let list;
+    [doc, list, analyzer] = await Promise.all([api('dashboard'), api('portfolios'), api('analyzer')]);
+    portfolios = list.portfolios;
+    analyzer.holdings = analyzer.holdings || {};
+    await refresh();
+})();
+</script>
+</Layout>
+
+<style is:global>
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 10px; }
+@media (max-width: 720px) { .two { grid-template-columns: 1fr; } }
+</style>

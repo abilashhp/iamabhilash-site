@@ -1,13 +1,11 @@
 ---
 import Layout from '../../layouts/Layout.astro';
+import MfNav from '../../components/MfNav.astro';
 ---
 
 <Layout title="MF Overlap & Rolling Returns — iamabhilash.in" description="Compare candidate mutual funds with your portfolio." noindex>
 
-<nav>
-    <a href="/tools" class="nav-back">← Tools</a>
-    <a href="/tools/mf-alerts" class="nav-back">MF Alerts →</a>
-</nav>
+<MfNav active="mf-analyzer" />
 
 <div class="page">
     <header class="page-hdr">
@@ -126,6 +124,7 @@ import {
     splitFundName, matchSheet, confidentMatch, nameScore,
 } from '../../../mf-alerts/analyzer.js';
 import { fundCategory } from '../../../mf-alerts/core.js';
+import { fetchAmcHoldings, workbookSheets, zipSheets } from '../../lib/mf-client.js';
 
 Chart.register(LineController, LineElement, PointElement, LinearScale, Tooltip, Filler);
 
@@ -539,75 +538,17 @@ function renderFetchStatus() {
         return `<div class="fetchrow st-${esc(r.state)}"><span class="ic">${esc(STATE_ICON[r.state])}</span><span class="fn">${esc(shortName(f.schemeName))}</span><span class="small">${esc(r.note)}</span>${action}</div>`;
     }).join('')}</div>` : '';
 }
-async function amcFile(amc, url) {
-    const res = await fetch(`/api/mf/amc/file?amc=${encodeURIComponent(amc)}&url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(120000) });
-    if (!res.ok) { let m = `HTTP ${res.status}`; try { m = (await res.json()).error || m; } catch { /* binary */ } throw new Error(m); }
-    return res.arrayBuffer();
-}
-const fileName = (url) => decodeURIComponent(url.split('/').pop().split('?')[0]);
-async function saveFetched(f, sheets, m, month, source) {
-    const sheet = sheets[m.index];
-    const table = sheet && detectHoldingsTable(sheet.rows);
-    const x = table ? extractHoldings(sheet.rows, table) : { holdings: [], equityPct: 0 };
-    const code = String(f.schemeCode);
-    if (!table || !confidentMatch(m, x)) {
-        reviews.set(code, { sheets, source, sheet: Math.max(0, m.index), month });
-        fetchResults.set(code, { state: 'review', note: `${source}: not sure which sheet is this fund${sheet ? ` (best guess: ${sheet.name})` : ''}` });
-        return;
-    }
-    const doc = { month, source: `${source} · ${sheet.name}`, holdings: x.holdings };
-    const r = await api('holdings/' + code, { method: 'POST', body: JSON.stringify(doc) });
-    settings.holdings[code] = r.index; holdings[code] = doc; reviews.delete(code);
-    fetchResults.set(code, { state: 'saved', note: `${month} · ${x.holdings.length} stocks · sheet ${sheet.name}` });
-}
 async function fetchFromAmcs() {
     const btn = $('fetchAmcBtn');
     btn.disabled = true;
-    const funds = [...candidates(), ...portfolioFunds()].filter((f) => isLive(f.schemeCode) || !nav.has(String(f.schemeCode)));
-    const groups = new Map();
-    for (const f of funds) {
-        const house = nav.get(String(f.schemeCode))?.house || '';
-        if (!groups.has(house)) groups.set(house, []);
-        groups.get(house).push(f);
-    }
-    let done = 0;
-    for (const [house, list] of groups) {
-        setMsg($('status'), `Fetching from AMC websites… ${house || 'unknown fund house'} (${++done} of ${groups.size})`);
-        try {
-            if (!house) throw new Error('fund house unknown (NAV data not loaded)');
-            const info = await api('amc/latest?house=' + encodeURIComponent(house));
-            if (info.unsupported) { list.forEach((f) => fetchResults.set(String(f.schemeCode), { state: 'manual', note: info.unsupported })); continue; }
-            const month = info.files[0].month;
-            const todo = list.filter((f) => {
-                const have = settings.holdings[String(f.schemeCode)];
-                if (have && have.month >= month) { fetchResults.set(String(f.schemeCode), { state: 'current', note: `already have ${have.month}, the latest ${info.name} has published` }); return false; }
-                return true;
-            });
-            if (!todo.length) continue;
-            if (info.files[0].kind === 'scheme') {
-                // One file per scheme: pick each fund's by title.
-                for (const f of todo) {
-                    const best = info.files.map((file) => ({ file, sc: nameScore(file.title, f.schemeName) })).sort((a, b) => b.sc - a.sc)[0];
-                    if (!best || best.sc < 0.9) { fetchResults.set(String(f.schemeCode), { state: 'manual', note: `no ${month} file found for this scheme on ${info.name}'s site` }); continue; }
-                    const sheets = await workbookSheets(await amcFile(info.amc, best.file.url));
-                    const m = matchSheet(sheets, f.schemeName);
-                    // The file was chosen by its exact title, so a single holdings sheet is this fund.
-                    const only = sheets.filter((sh) => detectHoldingsTable(sh.rows)).length === 1;
-                    await saveFetched(f, sheets, only ? { index: sheets.findIndex((sh) => detectHoldingsTable(sh.rows)), score: best.sc, margin: 1 } : m, month, fileName(best.file.url));
-                }
-            } else {
-                const file = info.files[0];
-                const buf = await amcFile(info.amc, file.url);
-                const sheets = file.kind === 'zip' ? await zipSheets(buf, file.member) : await workbookSheets(buf);
-                for (const f of todo) await saveFetched(f, sheets, matchSheet(sheets, f.schemeName), month, fileName(file.url));
-            }
-        } catch (err) {
-            list.filter((f) => !fetchResults.has(String(f.schemeCode)) || fetchResults.get(String(f.schemeCode)).state === 'error')
-                .forEach((f) => fetchResults.set(String(f.schemeCode), { state: 'error', note: `couldn't fetch: ${err.message}` }));
-        }
-        renderFetchStatus(); renderOverlap();
-    }
-    const n = (st) => [...fetchResults.values()].filter((r) => r.state === st).length;
+    const funds = [...candidates(), ...portfolioFunds()].filter((f) => isLive(f.schemeCode) || !nav.has(String(f.schemeCode)))
+        .map((f) => ({ ...f, house: nav.get(String(f.schemeCode))?.house }));
+    const r = await fetchAmcHoldings(funds, settings.holdings, (t) => setMsg($('status'), t));
+    for (const [code, d] of r.saved) holdings[code] = d;
+    for (const [code, x] of r.results) fetchResults.set(code, x);
+    for (const [code, x] of r.reviews) reviews.set(code, x);
+    for (const code of r.saved.keys()) reviews.delete(code);
+    const n = (st) => [...fetchResults.values()].filter((x) => x.state === st).length;
     setMsg($('status'), `AMC fetch done: ${n('saved')} saved, ${n('current')} already current, ${n('review')} to check, ${n('manual') + n('error')} to upload yourself.`, 'ok');
     btn.disabled = false;
     renderFetchStatus(); renderOverlap();
@@ -641,19 +582,6 @@ $('uploadCancel').addEventListener('click', () => { $('uploadBox').hidden = true
 function bestSheet(sheets, name) {
     const m = matchSheet(sheets, name);
     return m.score > 0 ? m.index : Math.max(0, sheets.findIndex((sh) => detectHoldingsTable(sh.rows)));
-}
-async function workbookSheets(buf) {
-    const XLSX = await import('xlsx');
-    const wb = XLSX.read(buf, { type: 'array' });
-    return wb.SheetNames.map((n) => ({ name: n, rows: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }) }));
-}
-// A ZIP of workbooks (DSP): the sheets of every entry whose name contains `member`.
-async function zipSheets(buf, member) {
-    const { unzipSync } = await import('fflate');
-    const files = unzipSync(new Uint8Array(buf), { filter: (f) => /\.xlsx?$/i.test(f.name) && (!member || f.name.toLowerCase().includes(member)) });
-    const out = [];
-    for (const [name, bytes] of Object.entries(files)) for (const sh of await workbookSheets(bytes)) out.push({ ...sh, name: `${sh.name}` , file: name });
-    return out;
 }
 $('uploadFile').addEventListener('change', async (e) => {
     const file = e.target.files[0];
@@ -728,9 +656,6 @@ $('uploadSave').addEventListener('click', async () => {
 </Layout>
 
 <style is:global>
-nav { display: flex; align-items: center; justify-content: space-between; padding: 0 40px; height: 52px; background: rgba(9,9,11,0.94); backdrop-filter: blur(12px); border-bottom: 1px solid rgba(255,255,255,0.06); position: sticky; top: 0; z-index: 50; }
-.nav-back { font-size: 0.85rem; color: #a1a1aa; }
-.nav-back:hover { color: #e4e4e7; text-decoration: none; }
 .page { max-width: 1080px; margin: 0 auto; padding: 40px 24px 80px; }
 .page-hdr { text-align: center; margin-bottom: 28px; }
 h1 { font-size: 1.75rem; font-weight: 800; letter-spacing: -0.03em; margin-bottom: 8px; background: linear-gradient(135deg, #60a5fa, #a78bfa); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
@@ -835,7 +760,6 @@ details summary { cursor: pointer; font-size: 0.8rem; color: #cbd5e1; margin-top
 .mapgrid select, .mapgrid input { text-transform: none; letter-spacing: 0; font-weight: 400; }
 #uploadFile { margin-top: 4px; }
 @media (max-width: 720px) {
-    nav { padding: 0 20px; }
     .two, .mapgrid { grid-template-columns: 1fr; }
     .kpis { gap: 14px; }
     .chartbox { height: 280px; }

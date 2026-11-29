@@ -240,3 +240,16 @@ test('AMC routes: signed in only; unsupported houses explained; foreign file URL
   assert.equal((await h.call('GET', 'amc/file?amc=ppfas&url=' + encodeURIComponent('https://evil.example/x.xls'), undefined, { cookie: me })).status, 400);
   assert.equal((await h.call('GET', 'amc/file?amc=nope&url=x', undefined, { cookie: me })).status, 400);
 });
+
+test('dashboard and scorecard documents are per user and validated', async () => {
+  const h = harness();
+  const me = await h.signIn(MASTER);
+  assert.deepEqual((await h.call('GET', 'dashboard', undefined, { cookie: me })).body, { positions: [], exitMarks: {}, asOf: null, source: '', portfolioXirr: null });
+  const saved = await h.call('POST', 'dashboard', { positions: [{ schemeCode: '122639', schemeName: 'PPFAS', units: 10 }], source: 'CSV' }, { cookie: me });
+  assert.equal(saved.status, 200);
+  assert.equal((await h.call('GET', 'dashboard', undefined, { cookie: me })).body.positions[0].units, 10);
+  assert.equal((await h.call('POST', 'dashboard', { positions: [{ schemeCode: 'x' }] }, { cookie: me })).status, 400);
+  assert.equal((await h.call('GET', 'scorecard', undefined, { cookie: me })).body.years, 3);
+  assert.equal((await h.call('POST', 'scorecard', { anchors: [{ schemeCode: '122639' }], years: 1 }, { cookie: me })).body.years, 1);
+  assert.equal((await h.call('GET', 'dashboard')).status, 401);
+});

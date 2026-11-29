@@ -18,6 +18,7 @@
     "astro": "^6.4.4",
     "chart.js": "^4.6.2",
     "fflate": "^0.8.3",
+    "pdfjs-dist": "^5.7.284",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
