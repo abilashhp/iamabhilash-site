@@ -15,11 +15,12 @@ const SRC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../public/tool
 
 // Blocks wrapped in /* @site-only:begin */ … /* @site-only:end */ (CSS/JS) or
 // <!-- @site-only:begin --> … <!-- @site-only:end --> (HTML) exist only on the site:
-// the nav bar linking back to /tools (2 blocks) and the Ghost Fact Annotations
+// the canonical/link-preview tags pointing at iamabhilash.in (1 block), the nav bar
+// linking back to /tools (2 blocks) and the Ghost Fact Annotations
 // (GFA) section with its Cloudlets card (11 blocks: CSS, cards, parser column detection,
 // core functions, drill-down routing, render hook, UI). One trailing blank line is dropped with each block.
 const SITE_ONLY = /^[ \t]*(?:\/\*|<!--) @site-only:begin (?:\*\/|-->)\n[\s\S]*?^[ \t]*(?:\/\*|<!--) @site-only:end (?:\*\/|-->)\n(?:[ \t]*\n)?/gm;
-const EXPECTED_SITE_ONLY_BLOCKS = 13;
+const EXPECTED_SITE_ONLY_BLOCKS = 14;
 // Anything GFA (or the Cloudlets section built on it) left after stripping means a block lost its markers.
 const MUST_NOT_REMAIN = /gfa|ghost fact|cloudlet/i;
 

@@ -68,7 +68,10 @@ async function clickAt(x, y) {
   for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
 }
 async function clickSelector(sel) {
-  const box = await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  // Scroll first and measure after layout settles, or the click can land on a neighbouring element.
+  await evaluate(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ block: 'center' })`);
+  await sleep(300);
+  const box = await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
   await clickAt(box.x, box.y);
 }
 async function clickChartElement(chartVar, index) {
@@ -137,10 +140,10 @@ try {
   check('group-by "lines" click reproduces the row count', gbStatus.includes(`: ${gbN} output line(s)`), `row n=${gbN}; status="${gbStatus}"`);
 
   const failExpected = await evaluate(`lastAnalyzeResult.topFail[0].count`);
-  await clickChartElement('failChart', 0);
+  await clickSelector('#failList [data-fail="0"]');
   await sleep(500);
   const failStatus = await evaluate(`document.getElementById('queryStatus').textContent`);
-  check('clicking a failing-endpoint bar drills into exactly its lines', failStatus.startsWith('Lines behind "4xx/5xx on') && failStatus.includes(`: ${failExpected} output line(s)`), failStatus);
+  check('clicking a failing endpoint drills into exactly its lines', failStatus.startsWith('Lines behind "4xx/5xx on') && failStatus.includes(`: ${failExpected} output line(s)`), `expected ${failExpected}; ${failStatus}`);
 
   const ipExpected = await evaluate(`lastAnalyzeResult.ipAll[lastAnalyzeResult.ipAll.length - 1]`);
   await evaluate(`(() => { const f = document.getElementById('ipFilter'); f.value = ${JSON.stringify(ipExpected.ip)}; f.dispatchEvent(new Event('input')); })()`);
@@ -242,10 +245,10 @@ try {
   const sStatus = await evaluate(`document.getElementById('uploadStatus').textContent`);
   check('S records are parsed and reported', /client requests \(\d+ r \+ \d+ S\)/.test(sStatus), sStatus);
   const sFailExpected = await evaluate(`lastAnalyzeResult.topFail[0].count`);
-  await clickChartElement('failChart', 0);
+  await clickSelector('#failList [data-fail="0"]');
   await sleep(500);
   const sFail = await evaluate(`({ status: document.getElementById('queryStatus').textContent, query: document.getElementById('queryInput').value })`);
-  check('drill-down with S records matches the clicked bar', sFail.status.includes(`: ${sFailExpected} output line(s)`) && sFail.query.includes('$2=="S"'), JSON.stringify(sFail));
+  check('drill-down with S records matches the clicked endpoint', sFail.status.includes(`: ${sFailExpected} output line(s)`) && sFail.query.includes('$2=="S"'), JSON.stringify(sFail));
   await evaluate(`document.querySelector('[data-example-s]').click()`);
   await sleep(300);
   const tally = await evaluate(`({ sum: document.getElementById('queryOutput').textContent.trim().split('\\n').reduce((s, l) => s + parseInt(l, 10), 0), total: fullRLines.length })`);

@@ -105,17 +105,17 @@ main { max-width: 900px; margin: 0 auto; padding: 56px 24px 80px; }
 .score-sub { font-size: 0.8rem; color: var(--muted); margin-bottom: 12px; }
 .score-bar-bg { height: 5px; background: rgba(255,255,255,0.06); border-radius: 3px; overflow: hidden; margin-bottom: 8px; }
 .score-bar-fill { height: 100%; background: #60a5fa; border-radius: 3px; width: 0; transition: width 0.8s ease, background 0.5s ease; }
-.score-tally { font-size: 0.75rem; color: #475569; }
+.score-tally { font-size: 0.75rem; color: #8291a7; }
 
 .env-bar {
-    font-size: 0.7rem; color: #334155; margin-bottom: 28px;
+    font-size: 0.7rem; color: #8291a7; margin-bottom: 28px;
     font-family: 'SF Mono','Fira Code',monospace; line-height: 1.6;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
 .sig-group-label {
     font-size: 0.7rem; font-weight: 700; letter-spacing: 0.1em;
-    text-transform: uppercase; color: #64748b;
+    text-transform: uppercase; color: #8291a7;
     padding-bottom: 10px; margin-bottom: 14px;
     border-bottom: 1px solid var(--border);
 }
@@ -128,18 +128,21 @@ main { max-width: 900px; margin: 0 auto; padding: 56px 24px 80px; }
     font-weight: 600; transition: all 0.15s; font-family: inherit;
 }
 .btn-rescan:hover { border-color: #60a5fa; color: #60a5fa; }
-.footer-note { font-size: 0.75rem; color: #334155; line-height: 1.5; }
+.footer-note { font-size: 0.75rem; color: #8291a7; line-height: 1.5; }
 
 /* Signal cards are rendered by JS — must use :global() to pierce Astro scoping */
 :global(.signals-grid) {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    /* Columns may shrink below the 260px minimum on narrow screens, and cards have min-width: 0,
+       so a long nowrap value (e.g. the WebGL renderer) ellipsizes instead of widening the page. */
+    grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
     gap: 12px;
 }
 :global(.sig-card) {
     background: var(--surface); border: 1px solid var(--border);
     border-left: 3px solid #334155; border-radius: 12px;
     padding: 14px 16px;
+    min-width: 0;
 }
 :global(.sig-card.pass)    { border-left-color: #22c55e; }
 :global(.sig-card.warn)    { border-left-color: #f59e0b; }
@@ -162,14 +165,14 @@ main { max-width: 900px; margin: 0 auto; padding: 56px 24px 80px; }
     color: #94a3b8; margin-bottom: 5px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-:global(.sig-detail) { font-size: 0.71rem; color: #64748b; line-height: 1.45; margin-bottom: 4px; }
-:global(.sig-desc)   { font-size: 0.68rem; color: #334155; line-height: 1.4; font-style: italic; }
+:global(.sig-detail) { font-size: 0.71rem; color: #94a3b8; line-height: 1.45; margin-bottom: 4px; }
+:global(.sig-desc)   { font-size: 0.68rem; color: #8291a7; line-height: 1.4; font-style: italic; }
 
 @media (max-width: 640px) {
     nav { padding: 0 16px; }
     main { padding: 36px 16px 60px; }
     .score-card { gap: 18px; padding: 18px 20px; }
-    :global(.signals-grid) { grid-template-columns: 1fr; }
+    :global(.signals-grid) { grid-template-columns: minmax(0, 1fr); }
 }
 </style>
 

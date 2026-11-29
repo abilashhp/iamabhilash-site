@@ -55,7 +55,7 @@ const person = {
 <div class="hero">
     <div class="hero-glow"></div>
     <div class="hero-inner">
-        <div class="avail-badge">📍 Bengaluru, India</div>
+        <div class="avail-badge"><span aria-hidden="true">📍</span> Bengaluru, India</div>
         <h1>Abhilash Honnavalli Puttaiah</h1>
         <p class="role-line">Security Product Engineer</p>
         <p class="role-sub">CDN · Bot Management · Edge Security · Fraud Prevention</p>
@@ -98,25 +98,25 @@ const person = {
 <div class="highlights">
     <div class="highlights-inner">
         <div class="hl-card">
-            <span class="hl-icon">🛡️</span>
+            <span class="hl-icon" aria-hidden="true">🛡️</span>
             <span class="hl-title">Built Scraper Score</span>
             <span class="hl-desc">Bot detection engine protecting Fortune 500 clients from evasive scrapers across 200M+ daily requests</span>
         </div>
         <div class="hl-divider"></div>
         <div class="hl-card">
-            <span class="hl-icon">⚡</span>
+            <span class="hl-icon" aria-hidden="true">⚡</span>
             <span class="hl-title">35% Latency Reduction</span>
             <span class="hl-desc">Redesigned edge security metadata layer for real-time bot routing at Akamai's global scale</span>
         </div>
         <div class="hl-divider"></div>
         <div class="hl-card">
-            <span class="hl-icon">💷</span>
+            <span class="hl-icon" aria-hidden="true">💷</span>
             <span class="hl-title">£3M Saved at BT</span>
             <span class="hl-desc">Migrated 500+ enterprise clients from legacy API gateway to cloud platform — zero downtime in 4 months</span>
         </div>
         <div class="hl-divider"></div>
         <div class="hl-card">
-            <span class="hl-icon">🏆</span>
+            <span class="hl-icon" aria-hidden="true">🏆</span>
             <span class="hl-title">21 Migrations, 0 Breaches</span>
             <span class="hl-desc">Led 100% on-time enterprise migration to production beta with zero SLA violations</span>
         </div>
@@ -204,17 +204,17 @@ const person = {
         <section>
             <h2 class="sec-label">Awards</h2>
             <ul class="award-list">
-                <li><span>🏆</span> Akamai STG Thunderclap Award — recognised for thoroughness in Content Protector beta delivery</li>
-                <li><span>🌟</span> "Most Impactful Person" — recognised by VP of Global Services among 210-member team</li>
-                <li><span>⭐</span> Spot Award — SVP Global Services, for migrating 10 Instart CDN customers under deadline</li>
-                <li><span>🥈</span> Webex Bot Hackathon Runner Up — 2025 (time tracking tool for billing accuracy)</li>
+                <li><span aria-hidden="true">🏆</span> Akamai STG Thunderclap Award — recognised for thoroughness in Content Protector beta delivery</li>
+                <li><span aria-hidden="true">🌟</span> "Most Impactful Person" — recognised by VP of Global Services among 210-member team</li>
+                <li><span aria-hidden="true">⭐</span> Spot Award — SVP Global Services, for migrating 10 Instart CDN customers under deadline</li>
+                <li><span aria-hidden="true">🥈</span> Webex Bot Hackathon Runner Up — 2025 (time tracking tool for billing accuracy)</li>
             </ul>
             <h2 class="sec-label" style="margin-top: 28px;">Certifications</h2>
             <ul class="award-list">
-                <li><span>☁️</span> AWS Certified Solutions Architect – Associate</li>
-                <li><span>☁️</span> AWS Certified Developer – Associate</li>
-                <li><span>☁️</span> Microsoft Certified: Azure Fundamentals</li>
-                <li><span>☁️</span> Google Cloud Associate Cloud Engineer</li>
+                <li><span aria-hidden="true">☁️</span> AWS Certified Solutions Architect – Associate</li>
+                <li><span aria-hidden="true">☁️</span> AWS Certified Developer – Associate</li>
+                <li><span aria-hidden="true">☁️</span> Microsoft Certified: Azure Fundamentals</li>
+                <li><span aria-hidden="true">☁️</span> Google Cloud Associate Cloud Engineer</li>
             </ul>
         </section>
 
@@ -475,8 +475,8 @@ h1 { font-size: clamp(2.8rem, 5vw, 4.2rem); font-weight: 800; letter-spacing: -0
 .prose em { color: #a78bfa; font-style: normal; }
 
 /* ─── SKILLS ──────────────────────────────────── */
-.skill-table { display: grid; grid-template-columns: 80px 1fr; gap: 10px 16px; align-items: center; }
-.sk-cat { font-size: 0.725rem; font-weight: 500; color: #8b8b94; }
+.skill-table { display: grid; grid-template-columns: 80px 1fr; gap: 10px 16px; align-items: start; }
+.sk-cat { font-size: 0.725rem; font-weight: 500; color: #8b8b94; padding-top: 4px; }
 .sk-pills { display: flex; flex-wrap: wrap; gap: 5px; }
 .pill { font-size: 0.72rem; color: #a1a1aa; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.07); padding: 3px 9px; border-radius: 4px; font-weight: 500; }
 

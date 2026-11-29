@@ -81,7 +81,7 @@ h1 {
 /* ── Panel intro bar ── */
 .panel-intro {
     display: flex; align-items: center; justify-content: space-between;
-    font-size: 0.78rem; color: #475569; margin-bottom: 14px;
+    font-size: 0.78rem; color: #8291a7; margin-bottom: 14px;
 }
 .btn-ghost-sm {
     background: #1e293b; border: 1px solid #334155; border-radius: 6px;
@@ -125,7 +125,7 @@ h1 {
     padding: 10px 14px; word-break: break-all; line-height: 1.5;
 }
 .hdr-copy-btn {
-    background: transparent; border: none; color: #334155; cursor: pointer;
+    background: transparent; border: none; color: #8291a7; cursor: pointer;
     font-size: 0.62rem; font-weight: 600; padding: 10px 12px 10px 4px;
     transition: color 0.15s; font-family: inherit; align-self: start;
     white-space: nowrap;
@@ -136,7 +136,7 @@ h1 {
 .hdr-section { margin-bottom: 16px; }
 .hdr-section-label {
     font-size: 0.65rem; font-weight: 700; text-transform: uppercase;
-    letter-spacing: 0.09em; color: #334155; margin-bottom: 7px; padding-left: 2px;
+    letter-spacing: 0.09em; color: #8291a7; margin-bottom: 7px; padding-left: 2px;
 }
 
 /* ── Status bar ── */
@@ -149,7 +149,7 @@ h1 {
 .status-code.ok       { background: rgba(74,222,128,0.12); color: #4ade80; }
 .status-code.redirect { background: rgba(250,204,21,0.12); color: #facc15; }
 .status-code.err      { background: rgba(248,113,113,0.12); color: #f87171; }
-.status-ms   { font-size: 0.75rem; color: #475569; font-family: monospace; }
+.status-ms   { font-size: 0.75rem; color: #8291a7; font-family: monospace; }
 .status-host { font-size: 0.82rem; color: #94a3b8; font-family: monospace; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .copy-all-btn {
     background: #0f172a; border: 1px solid #334155; border-radius: 6px;
@@ -200,19 +200,19 @@ h1 {
 .cors-block-icon  { font-size: 2rem; margin-bottom: 10px; }
 .cors-block-title { font-size: 1rem; font-weight: 700; color: #facc15; margin-bottom: 8px; }
 .cors-block-desc  { font-size: 0.82rem; color: #64748b; line-height: 1.6; margin-bottom: 20px; max-width: 480px; margin-left: auto; margin-right: auto; }
-.cors-block-hint  { font-size: 0.72rem; color: #475569; margin-bottom: 8px; }
+.cors-block-hint  { font-size: 0.72rem; color: #8291a7; margin-bottom: 8px; }
 .curl-row {
     display: flex; align-items: center; gap: 10px;
     background: #020617; border-radius: 8px; padding: 12px 16px;
     margin: 0 auto 16px; max-width: 520px;
 }
 .curl-row code { font-family: 'Menlo','Monaco', monospace; font-size: 0.8rem; color: #e2e8f0; flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cors-block-alt { font-size: 0.72rem; color: #334155; }
+.cors-block-alt { font-size: 0.72rem; color: #8291a7; }
 
 /* ── Loading / error ── */
 .loading-block {
     background: #1e293b; border: 1px solid #334155; border-radius: 10px;
-    padding: 28px; text-align: center; color: #475569; font-size: 0.85rem;
+    padding: 28px; text-align: center; color: #8291a7; font-size: 0.85rem;
 }
 .error-block {
     background: rgba(127,29,29,0.3); border: 1px solid #7f1d1d;
@@ -337,7 +337,7 @@ async function loadBrowserHeaders() {
     browserEntries = Object.entries(fallback);
     out.innerHTML = '';
     const note = document.createElement('div');
-    note.style.cssText = 'font-size:0.75rem;color:#475569;margin-bottom:10px;padding:10px 14px;background:#1e293b;border-radius:8px;border:1px solid #334155';
+    note.style.cssText = 'font-size:0.75rem;color:#8291a7;margin-bottom:10px;padding:10px 14px;background:#1e293b;border-radius:8px;border:1px solid #334155';
     note.textContent = 'Echo services unreachable — showing partial headers available via browser APIs. Headers like Accept-Encoding are set by the browser internally and cannot be read by JavaScript.';
     out.appendChild(note);
     out.appendChild(headerTable(browserEntries));

@@ -1,0 +1,16 @@
+# Cloudflare Pages response headers (static assets only; Functions under /api set their own).
+# Pages already sends X-Content-Type-Options: nosniff and Referrer-Policy: strict-origin-when-cross-origin.
+#
+# The CSP below only restricts framing, plugins and <base>. A full script/connect-src policy needs
+# testing against every tool first: DNS Lookup and HTTP Headers call third-party resolvers, the
+# Edge Log Analyzer loads Chart.js from jsDelivr and calls geojs.io, and the MF tools load PDF.js workers.
+/*
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Content-Security-Policy: frame-ancestors 'none'; object-src 'none'; base-uri 'self'
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()
+  Cross-Origin-Opener-Policy: same-origin
+
+# Astro emits content-hashed filenames here, so they never change in place.
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable

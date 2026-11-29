@@ -16,6 +16,8 @@ test('standalone build strips site-only blocks and rewrites title and PDF link',
   assert.ok(out.includes('<title>Edge Log Analysis Dashboard</title>'));
   assert.ok(out.includes('href="./log-line-fields.pdf"'));
   assert.ok(!out.includes('/tools/edge-log-analyzer/'));
+  assert.ok(!out.includes('rel="canonical"')); // the canonical points at the site copy
+  assert.ok(out.includes('<meta name="description"'));
 });
 
 test('standalone build carries no GFA section', () => {
@@ -57,5 +59,5 @@ test('standalone build fails loudly when a marker goes missing', () => {
   // A GFA block that loses its markers must not ship silently.
   const unmarked = site.replace('  /* @site-only:begin */\n  refreshGfa();\n  /* @site-only:end */\n', '  refreshGfa();\n');
   assert.notEqual(unmarked, site);
-  assert.throws(() => toStandalone(unmarked), /expected 13 @site-only blocks|site-only content left/);
+  assert.throws(() => toStandalone(unmarked), /expected 14 @site-only blocks|site-only content left/);
 });
