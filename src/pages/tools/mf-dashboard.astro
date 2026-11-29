@@ -45,6 +45,7 @@ import '../../styles/mf-tools.css';
             <p class="msg" id="importMsg"></p>
             <div id="preview" hidden>
                 <div class="scroll"><table class="tbl" id="previewTable"></table></div>
+                <p class="msg" id="selectionNote"></p>
                 <div id="previewWarn"></div>
                 <div class="row end">
                     <button class="btn" id="downloadText" hidden>Download the text that was read</button>
@@ -104,7 +105,8 @@ let doc = null, portfolios = [], analyzer = null, navs = new Map(), terRows = nu
 async function pdfPages(data, password) {
     const pdfjs = await import('pdfjs-dist');
     pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
-    const pdf = await pdfjs.getDocument({ data, password }).promise;
+    // Text extraction never needs pdf.js's eval-based font path; keep it off (defence in depth).
+    const pdf = await pdfjs.getDocument({ data, password, isEvalSupported: false }).promise;
     const pages = [];
     for (let p = 1; p <= pdf.numPages; p++) {
         const items = (await (await pdf.getPage(p)).getTextContent()).items.filter((i) => i.str && i.str.trim());
@@ -247,33 +249,66 @@ $('csvFile').addEventListener('change', async (e) => {
     e.target.value = '';
 });
 
+// Which rows to save: matched rows start ticked; a row needs a scheme code to be saved.
+const saveable = (it) => it.include && !!it.schemeCode;
+function updateSelection() {
+    if (!pending) return;
+    const picked = pending.items.filter(saveable);
+    const funds = new Set(picked.map((x) => x.schemeCode)).size;
+    const value = picked.reduce((a, x) => a + (x.value || 0), 0);
+    $('previewSave').disabled = !picked.length;
+    $('previewSave').textContent = picked.length ? `Save ${funds} fund${funds === 1 ? '' : 's'} as my portfolio` : 'Select funds to save';
+    setMsg($('selectionNote'), `${picked.length} of ${pending.items.length} holdings selected · ${inr(value)}${picked.length < pending.items.filter((x) => x.schemeCode).length ? ' — unticked holdings are left out' : ''}`);
+    const all = $('previewTable').querySelector('#selectAll');
+    const withCode = pending.items.filter((x) => x.schemeCode);
+    if (all) { all.checked = withCode.length > 0 && withCode.every((x) => x.include); all.indeterminate = picked.length > 0 && !all.checked; }
+    pending.items.forEach((x, i) => { const tr = $('previewTable').querySelector(`tr[data-row="${i}"]`); if (tr) tr.classList.toggle('skipped', !saveable(x)); });
+}
 function showPreview(items, warnings) {
     $('preview').hidden = false;
     $('downloadText').hidden = !lastText;
-    $('previewTable').innerHTML = `<thead><tr><th>In the statement</th><th>AMFI scheme</th><th class="num">Units</th><th class="num">Value</th><th class="num">Invested</th><th class="num">Monthly SIP</th></tr></thead><tbody>`
-        + items.map((p, i) => `<tr class="${esc(p.schemeCode ? '' : 'unmatched')}">
+    items.forEach((x) => { if (x.include === undefined) x.include = !!x.schemeCode; });
+    $('previewTable').innerHTML = `<thead><tr><th><input type="checkbox" id="selectAll" aria-label="Select all holdings"></th><th>In the statement</th><th>AMFI scheme</th><th class="num">Units</th><th class="num">Value</th><th class="num">Invested</th><th class="num">Monthly SIP</th></tr></thead><tbody>`
+        + items.map((p, i) => `<tr data-row="${esc(i)}" class="${esc(p.schemeCode ? '' : 'unmatched')}">
+            <td><input type="checkbox" data-include="${esc(i)}" ${p.include ? 'checked' : ''} ${p.schemeCode ? '' : 'disabled'} aria-label="Save ${esc(p.label)}"></td>
             <td><div class="fname">${esc(p.label)}</div><div class="fmeta">${esc(p.note || '')}</div></td>
             <td><input class="code" data-item="${esc(i)}" value="${esc(p.schemeCode)}" placeholder="scheme code" inputmode="numeric" aria-label="AMFI scheme code for ${esc(p.label)}"><div class="fmeta" data-itemname="${esc(i)}">${esc(p.schemeName ? shortName(p.schemeName) + (p.schemeName.match(/\b(direct|regular)\b.*$/i) ? ' · ' + p.schemeName.match(/\b(direct|regular)\b.*$/i)[0] : '') : 'not matched — left out unless you add a code')}</div></td>
             <td class="num">${esc(p.units ? p.units.toFixed(3) : '—')}</td><td class="num">${esc(inr(p.value))}</td><td class="num">${esc(p.cost ? inr(p.cost) : '—')}</td><td class="num">${esc(p.sip ? inr(p.sip) : '—')}</td></tr>`).join('') + '</tbody>';
     // Notes (what a statement type can't give) are grey; problems are red.
     $('previewWarn').innerHTML = warnings.map((w) => `<p class="msg ${/^A summary statement|^XIRR needs/.test(w) ? '' : 'err'}">${esc(w)}</p>`).join('');
-    $('previewSave').disabled = !items.some((x) => x.schemeCode);
+    updateSelection();
 }
 // Changing a row's scheme code: look up its name so you can see what you picked.
 $('previewTable').addEventListener('change', async (e) => {
+    if (!pending) return;
+    if (e.target.id === 'selectAll') {
+        pending.items.forEach((x, k) => { if (x.schemeCode) { x.include = e.target.checked; const cb = $('previewTable').querySelector(`[data-include="${k}"]`); if (cb) cb.checked = e.target.checked; } });
+        updateSelection();
+        return;
+    }
+    if (e.target.dataset.include !== undefined) { pending.items[+e.target.dataset.include].include = e.target.checked; updateSelection(); return; }
     const i = e.target.dataset.item;
-    if (i === undefined || !pending) return;
+    if (i === undefined) return;
     const it = pending.items[+i], code = e.target.value.trim();
     const nameEl = $('previewTable').querySelector(`[data-itemname="${i}"]`);
-    if (!/^\d{3,7}$/.test(code)) { it.schemeCode = ''; it.schemeName = ''; nameEl.textContent = code ? 'not a scheme code' : 'left out'; $('previewSave').disabled = !pending.items.some((x) => x.schemeCode); return; }
-    it.schemeCode = code; nameEl.textContent = 'looking up…';
+    const cb = $('previewTable').querySelector(`[data-include="${i}"]`);
+    if (!/^\d{3,7}$/.test(code)) {
+        it.schemeCode = ''; it.schemeName = ''; it.include = false; cb.checked = false; cb.disabled = true;
+        nameEl.textContent = code ? 'not a scheme code' : 'left out';
+        updateSelection();
+        return;
+    }
+    // Typing a code for a row means you want it: tick it.
+    it.schemeCode = code; it.include = true; cb.disabled = false; cb.checked = true;
+    updateSelection();
+    nameEl.textContent = 'looking up…';
     try {
         const b = await (await fetch('https://api.mfapi.in/mf/' + code + '/latest', { signal: AbortSignal.timeout(10000) })).json();
         it.schemeName = b && b.meta && b.meta.scheme_name || `Scheme ${code}`;
     } catch { it.schemeName = `Scheme ${code}`; }
     nameEl.textContent = shortName(it.schemeName);
     e.target.closest('tr').classList.remove('unmatched');
-    $('previewSave').disabled = false;
+    updateSelection();
 });
 $('previewCancel').addEventListener('click', () => { $('preview').hidden = true; pending = null; setMsg($('importMsg'), ''); });
 $('downloadText').addEventListener('click', () => {
@@ -284,12 +319,13 @@ $('downloadText').addEventListener('click', () => {
 });
 $('previewSave').addEventListener('click', async () => {
     try {
-        const positions = mergeItems(pending.items);
-        const left = pending.items.filter((x) => !x.schemeCode).length;
+        const positions = mergeItems(pending.items.filter(saveable));
+        const left = pending.items.length - pending.items.filter(saveable).length;
         doc = await api('dashboard', { method: 'POST', body: JSON.stringify({ positions, source: pending.source, asOf: pending.asOf, portfolioXirr: pending.portfolioXirr, exitMarks: doc.exitMarks }) });
         $('preview').hidden = true; pending = null; lastText = '';
-        setMsg($('importMsg'), `Saved ${positions.length} fund(s)${left ? `; ${left} unmatched row(s) left out` : ''}.`, 'ok');
         await refresh();
+        // After the reload, which clears its progress messages.
+        setMsg($('importMsg'), `Saved ${positions.length} fund(s)${left ? `; ${left} holding(s) left out` : ''}.`, 'ok');
     } catch (err) { setMsg($('importMsg'), err.message, 'err'); }
 });
 
@@ -449,6 +485,11 @@ async function refresh() {
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 10px; }
 #previewTable input.code { width: 90px; padding: 3px 6px; font-variant-numeric: tabular-nums; }
 #previewTable tr.unmatched td { background: rgba(251,191,36,0.06); }
+#previewTable tr.skipped td:not(:first-child) { opacity: 0.45; }
+#previewTable input[type="checkbox"] { width: 16px; height: 16px; accent-color: #2563eb; cursor: pointer; }
+#previewTable td:first-child, #previewTable th:first-child { width: 28px; padding-right: 0; }
+#previewTable td:first-child { min-width: 0; }
+@media (max-width: 720px) { #previewTable td:nth-child(2) { min-width: 160px; } }
 #previewTable tr.unmatched input.code { border-color: #b45309; }
 @media (max-width: 720px) { .two { grid-template-columns: 1fr; } }
 </style>
