@@ -1,0 +1,728 @@
+---
+import Layout from '../../layouts/Layout.astro';
+---
+
+<Layout title="MF Overlap & Rolling Returns — iamabhilash.in" description="Compare candidate mutual funds with your portfolio." noindex>
+
+<nav>
+    <a href="/tools" class="nav-back">← Tools</a>
+    <a href="/tools/mf-alerts" class="nav-back">MF Alerts →</a>
+</nav>
+
+<div class="page">
+    <header class="page-hdr">
+        <h1>MF Overlap &amp; Rolling Returns</h1>
+        <p class="sub">Check a candidate fund against what you already hold: rolling returns from AMFI NAVs, the cost of its expense ratio, and how much of its stock and sector mix you already own.</p>
+    </header>
+
+    <section id="gate" class="card narrow" hidden>
+        <div class="label">Sign in first</div>
+        <p class="hint">This uses your MF Alerts sign-in and portfolios.</p>
+        <a class="btn primary" href="/tools/mf-alerts">Sign in on MF Alerts</a>
+    </section>
+
+    <div id="app" hidden>
+        <section class="card">
+            <div class="setup">
+                <label>Your portfolio
+                    <select id="portfolioSel"></select>
+                </label>
+                <div class="grow">
+                    <div class="lbl">Candidate funds <span class="muted">(up to 8)</span></div>
+                    <div class="search">
+                        <input id="fundSearch" type="text" placeholder="Add a fund to compare — name or AMFI scheme code" autocomplete="off">
+                        <ul id="searchResults" hidden></ul>
+                    </div>
+                    <div id="candidates" class="cands"></div>
+                </div>
+            </div>
+            <details id="weightsBox">
+                <summary>Allocation <span class="muted" id="weightsNote"></span></summary>
+                <p class="hint">Weights for the portfolio blend and overlap. Leave all blank for equal weights; once you enter any, blanks count as 0.</p>
+                <div id="weights" class="weights"></div>
+            </details>
+            <p id="status" class="msg"></p>
+        </section>
+
+        <section class="card">
+            <div class="cardhead">
+                <div>
+                    <h2>Rolling returns</h2>
+                    <p class="hint" id="rollHint">Annualised return over every rolling window, from daily NAVs (already net of expenses).</p>
+                </div>
+                <div class="seg" role="group" aria-label="Rolling window">
+                    <button type="button" data-win="1">1 year</button><button type="button" data-win="3">3 years</button><button type="button" data-win="5">5 years</button>
+                </div>
+            </div>
+            <div class="legend" id="legend"></div>
+            <div class="chartbox"><canvas id="rollChart" aria-label="Rolling returns over time"></canvas></div>
+            <p class="foot" id="rollPeriod"></p>
+            <div class="scroll"><table class="tbl" id="rollTable">
+                <thead><tr><th>Fund</th><th class="num">Median</th><th class="num">Worst</th><th class="num">Best</th><th class="num">Positive</th><th class="num">Beat Nifty 50</th><th class="num">Latest</th></tr></thead>
+                <tbody></tbody>
+            </table></div>
+        </section>
+
+        <section class="card">
+            <h2>Expense ratio</h2>
+            <p class="hint">Direct-plan total expense ratio (TER) from AMFI's daily scheme-wise data, matched to each fund by name. Returns above already include it — this shows what it costs. Wrong or missing match? Type the TER yourself.</p>
+            <p class="msg" id="terNote"></p>
+            <div class="scroll"><table class="tbl" id="terTable">
+                <thead><tr><th>Fund</th><th class="num">TER</th><th class="num">vs your portfolio</th><th class="num">Per ₹1 lakh a year</th><th class="num">10-year cost on ₹10 lakh*</th><th>AMFI name matched</th></tr></thead>
+                <tbody></tbody>
+            </table></div>
+            <p class="foot">* What the TER takes from ₹10 lakh over 10 years at a 12% gross return, compounded.</p>
+        </section>
+
+        <section class="card">
+            <h2>Overlap</h2>
+            <p class="hint">From each fund's monthly portfolio disclosure, which you upload once a month from the fund house's website (Excel or CSV — the file never leaves your browser except as the parsed list of stocks). Overlap compares the equity part of each portfolio: Σ of the smaller weight of every stock (or sector) both hold.</p>
+            <div id="needHoldings"></div>
+            <div id="overlapCands"></div>
+            <div id="matrixBox" hidden>
+                <div class="lbl" style="margin-top:16px;">Stock overlap between every pair</div>
+                <div class="scroll"><table class="matrix" id="matrix"></table></div>
+                <p class="foot">Darker = more overlap. Hover a cell for the pair.</p>
+            </div>
+        </section>
+
+        <section class="card" id="uploadBox" hidden>
+            <h2 id="uploadTitle">Upload holdings</h2>
+            <p class="hint">Download the fund's latest monthly portfolio from its AMC website and choose it here. Workbooks with a sheet per scheme are fine — pick the right sheet.</p>
+            <input type="file" id="uploadFile" accept=".xlsx,.xls,.xlsb,.csv,.ods">
+            <div id="uploadMap" hidden>
+                <div class="mapgrid">
+                    <label>Sheet <select id="mapSheet"></select></label>
+                    <label>Stock name <select data-col="name"></select></label>
+                    <label>ISIN <select data-col="isin"></select></label>
+                    <label>Industry <select data-col="industry"></select></label>
+                    <label>% of NAV <select data-col="pct"></select></label>
+                    <label>Portfolio month <input type="month" id="mapMonth"></label>
+                </div>
+                <p class="msg" id="mapSummary"></p>
+                <div class="scroll"><table class="tbl" id="mapPreview"><thead><tr><th>Stock</th><th>ISIN</th><th>Industry</th><th class="num">% of NAV</th></tr></thead><tbody></tbody></table></div>
+            </div>
+            <div class="row end">
+                <button class="btn" id="uploadCancel">Cancel</button>
+                <button class="btn primary" id="uploadSave" disabled>Save holdings</button>
+            </div>
+            <p class="msg" id="uploadMsg"></p>
+        </section>
+    </div>
+</div>
+
+<script>
+import {
+    Chart, LineController, LineElement, PointElement, LinearScale, Tooltip, Filler,
+} from 'chart.js';
+import {
+    navSeries, rollingReturns, rollingStats, blendRolling, parseTerCsv, matchTer, expenseDrag,
+    detectHoldingsTable, detectPortfolioMonth, extractHoldings, equityWeights, sectorWeights, combineWeights, overlap,
+    splitFundName,
+} from '../../../mf-alerts/analyzer.js';
+import { fundCategory } from '../../../mf-alerts/core.js';
+
+Chart.register(LineController, LineElement, PointElement, LinearScale, Tooltip, Filler);
+
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pct = (r, d = 1) => (r === null || r === undefined || !Number.isFinite(r) ? '—' : `${(r * 100).toFixed(d)}%`);
+const inr = (n) => '₹' + Math.round(n).toLocaleString('en-IN');
+const dmy = (t) => { const d = new Date(t); return `${String(d.getUTCDate()).padStart(2, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${d.getUTCFullYear()}`; };
+const monYr = (t) => new Date(t).toLocaleDateString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+const shortName = (name) => splitFundName(name).main;
+
+// Benchmark: Nifty 50 via a low-cost index fund's direct plan (TRI-like, net of a small TER).
+const BENCH = { schemeCode: '120716', schemeName: 'UTI Nifty 50 Index Fund - Direct Plan - Growth', label: 'Nifty 50' };
+const TER_URL = 'https://raw.githubusercontent.com/captn3m0/india-mutual-fund-ter-tracker/main/data.csv';
+// Dark-mode categorical slots, validated against this page's card surface (#1e293b):
+// portfolio blend, then candidates in fixed order. The benchmark is a neutral reference.
+const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b'];
+const BENCH_COLOR = '#94a3b8';
+const MAX_CHART_CANDIDATES = SERIES.length - 1;
+
+let portfolios = [], settings = null, win = 3;
+const nav = new Map();      // code -> { series, category, name, error }
+let terRows = null, terError = '';
+let holdings = {};          // code -> { month, holdings: [...] }
+
+async function api(path, opts = {}) {
+    const res = await fetch('/api/mf/' + path, { ...opts, headers: { 'content-type': 'application/json', ...(opts.headers || {}) } });
+    let body = {};
+    try { body = await res.json(); } catch { /* not JSON */ }
+    if (!res.ok) throw Object.assign(new Error(body.error || `HTTP ${res.status}`), { status: res.status });
+    return body;
+}
+const setMsg = (el, text, kind = '') => { el.textContent = text || ''; el.className = 'msg' + (kind ? ' ' + kind : ''); };
+
+// ---------- loading ----------
+async function fetchNav(code) {
+    let last;
+    for (let i = 0; i < 3; i++) {
+        try {
+            // Through our API: mfapi's full-history endpoint doesn't allow cross-origin reads.
+            const res = await fetch('/api/mf/nav/' + encodeURIComponent(code), { signal: AbortSignal.timeout(45000) });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const body = await res.json();
+            if (!body || !Array.isArray(body.data) || !body.data.length) throw new Error('no NAV data');
+            return { series: navSeries(body.data), category: fundCategory(body.meta && body.meta.scheme_category), name: body.meta && body.meta.scheme_name };
+        } catch (err) { last = err; await new Promise((r) => setTimeout(r, 800 * (i + 1))); }
+    }
+    return { series: [], error: last ? last.message : 'failed' };
+}
+async function loadNavs(codes) {
+    const todo = [...new Set(codes)].filter((c) => !nav.has(c));
+    let done = 0;
+    const next = async () => {
+        while (todo.length) {
+            const c = todo.shift();
+            nav.set(c, await fetchNav(c));
+            done++;
+            setMsg($('status'), `Loading NAV history… ${done} fund(s) done${todo.length ? `, ${todo.length} to go` : ''}`);
+        }
+    };
+    await Promise.all(Array.from({ length: 5 }, next));
+}
+async function loadTer() {
+    if (terRows || terError) return;
+    try {
+        const res = await fetch(TER_URL, { signal: AbortSignal.timeout(20000) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        terRows = parseTerCsv(await res.text());
+    } catch (err) { terError = `Couldn't load AMFI TER data (${err.message}) — type TERs in yourself, or refresh later.`; }
+}
+async function loadHoldings(codes) {
+    const want = codes.filter((c) => settings.holdings[c] && !holdings[c]);
+    if (!want.length) return;
+    Object.assign(holdings, await api('holdings?codes=' + want.join(',')));
+}
+
+// ---------- model ----------
+const portfolio = () => portfolios.find((p) => p.id === settings.portfolioId) || portfolios[0] || null;
+const portfolioFunds = () => (portfolio() ? portfolio().funds : []);
+const candidates = () => settings.candidates;
+// Weights by scheme code: equal when none entered, else entered values (blank = 0).
+function weightsOf(funds) {
+    const entered = funds.some((f) => settings.weights[f.schemeCode] !== undefined);
+    return funds.map((f) => (entered ? settings.weights[f.schemeCode] || 0 : 1));
+}
+// A fund that stopped publishing NAVs (merged/closed) is left out of the blend.
+function isLive(code) {
+    const s = nav.get(code)?.series || [];
+    const newest = Math.max(...[...nav.values()].map((x) => (x.series.length ? x.series[x.series.length - 1].t : 0)));
+    return s.length && newest - s[s.length - 1].t < 30 * 86400000;
+}
+
+let saveTimer = null;
+function saveSettings() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => {
+        try {
+            const { holdings: _h, ...rest } = settings;
+            await api('analyzer', { method: 'POST', body: JSON.stringify(rest) });
+        } catch (err) { setMsg($('status'), `Couldn't save your settings: ${err.message}`, 'err'); }
+    }, 500);
+}
+
+// ---------- rolling returns ----------
+let chart = null;
+function rollingFor(code) { const n = nav.get(code); return n && n.series.length ? rollingReturns(n.series, win) : []; }
+
+function renderRolling() {
+    const funds = portfolioFunds();
+    const live = funds.filter((f) => isLive(f.schemeCode));
+    const fundRolls = live.map((f) => rollingFor(f.schemeCode));
+    const withData = live.map((f, i) => ({ f, roll: fundRolls[i], w: weightsOf(live)[i] })).filter((x) => x.roll.length && x.w > 0);
+    const blend = blendRolling(withData.map((x) => x.roll), withData.map((x) => x.w));
+    const left = live.filter((f) => !withData.some((x) => x.f === f)).map((f) => shortName(f.schemeName));
+    const bench = rollingFor(BENCH.schemeCode);
+    const cands = candidates().map((c, i) => ({ ...c, roll: rollingFor(c.schemeCode), color: i < MAX_CHART_CANDIDATES ? SERIES[i + 1] : null }));
+
+    // Common period: every series on the chart has a full window throughout.
+    const named = [{ name: 'your portfolio blend', roll: blend }, ...cands.filter((c) => c.color).map((c) => ({ name: shortName(c.schemeName), roll: c.roll }))].filter((x) => x.roll.length);
+    const shown = named.map((x) => x.roll);
+    const from = Math.max(...shown.map((s) => s[0].t), bench.length ? bench[0].t : -Infinity);
+    const limiter = named.find((x) => x.roll[0].t === from && (!bench.length || from > bench[0].t));
+    const to = Math.min(...shown.map((s) => s[s.length - 1].t), bench.length ? bench[bench.length - 1].t : Infinity);
+    const hasPeriod = shown.length && from < to;
+
+    // Chart: one shared date grid (the benchmark's dates, else the blend's), weekly.
+    const gridSrc = (bench.length ? bench : blend).filter((p) => p.t >= from && p.t <= to);
+    const grid = gridSrc.filter((_, i) => i % 5 === 0 || i === gridSrc.length - 1).map((p) => p.t);
+    const onGrid = (roll) => { const m = new Map(roll.map((p) => [p.t, p.r])); return grid.map((t) => ({ x: t, y: m.has(t) ? m.get(t) * 100 : null })); };
+    const datasets = [];
+    if (blend.length) datasets.push({ label: `${portfolio()?.name || 'Your portfolio'} (blend)`, short: 'Your portfolio', data: onGrid(blend), borderColor: SERIES[0], backgroundColor: SERIES[0] });
+    for (const c of cands) if (c.color && c.roll.length) datasets.push({ label: shortName(c.schemeName), short: shortName(c.schemeName), data: onGrid(c.roll), borderColor: c.color, backgroundColor: c.color });
+    if (bench.length) datasets.push({ label: 'Nifty 50 (benchmark)', short: 'Nifty 50', data: onGrid(bench), borderColor: BENCH_COLOR, backgroundColor: BENCH_COLOR, borderDash: [5, 4], bench: true });
+    drawChart(hasPeriod ? datasets : []);
+
+    $('legend').innerHTML = datasets.map((d) => `<span class="lg"><i style="background:${esc(d.borderColor)}" class="${d.bench ? 'dash' : ''}"></i>${esc(d.label)}</span>`).join('')
+        + (cands.length > MAX_CHART_CANDIDATES ? `<span class="lg muted">Chart shows the first ${MAX_CHART_CANDIDATES} candidates; all are in the table.</span>` : '');
+    $('rollPeriod').textContent = hasPeriod
+        ? `${win}-year windows ending ${dmy(from)} to ${dmy(to)} — the period every line has data for${limiter ? ` (set by ${limiter.name}, whose NAV history starts ${monYr(nav.get(String(candidates().find((c) => shortName(c.schemeName) === limiter.name)?.schemeCode))?.series[0]?.t ?? limiter.roll[0].t)})` : ''}. Table figures use the same period.${left.length ? ` Blend leaves out (history too short or no weight): ${left.join(', ')}.` : ''}`
+        : `Not enough NAV history for ${win}-year windows yet.`;
+
+    // Table (also the chart's table view): same period for every row that covers it.
+    const row = (label, sub, roll, cls = '', isBench = false) => {
+        const covers = roll.length && roll[0].t <= from && roll[roll.length - 1].t >= to;
+        const st = roll.length ? rollingStats(roll, covers && hasPeriod ? { from, to, benchmark: bench } : { benchmark: bench }) : null;
+        const own = st && !(covers && hasPeriod) ? `<div class="small warn">own period: windows ending ${esc(dmy(st.from))} – ${esc(dmy(st.to))}</div>` : '';
+        return `<tr class="${esc(cls)}"><td><div class="fname">${esc(label)}</div><div class="fmeta">${esc(sub)}</div>${own}</td>`
+            + (st ? `<td class="num">${esc(pct(st.median))}</td><td class="num ${esc(st.min < 0 ? 'neg' : '')}">${esc(pct(st.min))}</td><td class="num">${esc(pct(st.max))}</td><td class="num">${esc(pct(st.positive, 0))}</td><td class="num">${esc(st.beat === null || isBench ? '—' : pct(st.beat, 0))}</td><td class="num">${esc(pct(st.latest))}</td>`
+                : `<td colspan="6" class="small">Not enough history for ${esc(win)}-year windows.</td>`) + '</tr>';
+    };
+    const cat = (code) => { const c = nav.get(code)?.category; return c ? c.label : ''; };
+    const rows = [row(`${portfolio()?.name || 'Your portfolio'} — blend`, `${withData.length} fund(s), ${settings && Object.keys(settings.weights).length ? 'your weights' : 'equal weights'}`, blend, 'blend')];
+    for (const c of cands) rows.push(row(shortName(c.schemeName), ['Candidate', cat(c.schemeCode)].filter(Boolean).join(' · '), c.roll, 'cand'));
+    rows.push(row('Nifty 50', 'Benchmark (UTI Nifty 50 Index Fund, Direct)', bench, 'benchrow', true));
+    rows.push(`<tr class="grp"><td colspan="7">Funds in your portfolio</td></tr>`);
+    for (const f of funds) rows.push(isLive(f.schemeCode) ? row(shortName(f.schemeName), cat(f.schemeCode), rollingFor(f.schemeCode))
+        : `<tr><td><div class="fname">${esc(shortName(f.schemeName))}</div><div class="fmeta">${esc(cat(f.schemeCode))}</div></td><td colspan="6" class="small">${esc(nav.get(f.schemeCode)?.error ? 'NAV unavailable' : 'Not updating — merged or closed?')}</td></tr>`);
+    $('rollTable').querySelector('tbody').innerHTML = rows.join('');
+    document.querySelectorAll('[data-win]').forEach((b) => b.classList.toggle('on', +b.dataset.win === win));
+}
+
+// Crosshair, and a short direct label at the end of each line (nudged apart).
+const crosshair = {
+    id: 'crosshair',
+    afterDraw(c) {
+        const a = c.tooltip && c.tooltip.getActiveElements();
+        if (!a || !a.length) return;
+        const x = a[0].element.x, { top, bottom } = c.chartArea, ctx = c.ctx;
+        ctx.save(); ctx.strokeStyle = 'rgba(203,213,225,0.45)'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke(); ctx.restore();
+    },
+};
+const endLabels = {
+    id: 'endLabels',
+    afterDatasetsDraw(c) {
+        const ctx = c.ctx, labels = [];
+        c.data.datasets.forEach((d, i) => {
+            const meta = c.getDatasetMeta(i);
+            for (let k = d.data.length - 1; k >= 0; k--) if (d.data[k].y !== null) { labels.push({ y: meta.data[k].y, x: meta.data[k].x, text: d.short, color: d.borderColor }); break; }
+        });
+        labels.sort((a, b) => a.y - b.y);
+        for (let i = 1; i < labels.length; i++) if (labels[i].y - labels[i - 1].y < 14) labels[i].y = labels[i - 1].y + 14;
+        ctx.save(); ctx.font = '11px system-ui, sans-serif'; ctx.textBaseline = 'middle';
+        for (const l of labels) {
+            ctx.fillStyle = l.color; ctx.beginPath(); ctx.arc(l.x + 6, l.y, 3, 0, 2 * Math.PI); ctx.fill();
+            ctx.fillStyle = '#cbd5e1'; ctx.fillText(l.text.length > 22 ? l.text.slice(0, 21) + '…' : l.text, l.x + 12, l.y);
+        }
+        ctx.restore();
+    },
+};
+function drawChart(datasets) {
+    const data = { datasets: datasets.map((d) => ({ ...d, borderWidth: d.bench ? 1.5 : 2, pointRadius: 0, pointHoverRadius: 4, pointHitRadius: 8, tension: 0, spanGaps: true, fill: false })) };
+    const xs = datasets.flatMap((d) => [d.data[0]?.x, d.data[d.data.length - 1]?.x]).filter((x) => x !== undefined);
+    const bounds = xs.length ? { min: Math.min(...xs), max: Math.max(...xs) } : { min: undefined, max: undefined };
+    if (chart) { chart.data = data; Object.assign(chart.options.scales.x, bounds); chart.update('none'); return; }
+    chart = new Chart($('rollChart'), {
+        type: 'line', data,
+        plugins: [crosshair, endLabels],
+        options: {
+            responsive: true, maintainAspectRatio: false, animation: false, parsing: false, normalized: true,
+            layout: { padding: { right: 150 } },
+            interaction: { mode: 'index', intersect: false },
+            plugins: {
+                legend: { display: false },
+                tooltip: {
+                    backgroundColor: '#0f172a', borderColor: '#334155', borderWidth: 1, titleColor: '#f1f5f9', bodyColor: '#cbd5e1', padding: 10,
+                    callbacks: {
+                        title: (items) => `${win}-year window ending ${dmy(items[0].parsed.x)}`,
+                        label: (it) => ` ${it.dataset.label}: ${it.parsed.y === null ? '—' : it.parsed.y.toFixed(1) + '%'}`,
+                    },
+                },
+            },
+            scales: {
+                x: { type: 'linear', ...bounds, grid: { display: false }, border: { color: '#334155' }, ticks: { color: '#94a3b8', maxTicksLimit: 8, callback: (v) => monYr(v) } },
+                y: {
+                    grid: { color: (ctx) => (ctx.tick.value === 0 ? '#64748b' : 'rgba(51,65,85,0.5)'), drawTicks: false }, border: { display: false },
+                    ticks: { color: '#94a3b8', padding: 8, callback: (v) => `${v}%` },
+                    title: { display: true, text: 'Annualised return', color: '#94a3b8' },
+                },
+            },
+        },
+    });
+}
+
+// ---------- expense ratio ----------
+function terFor(f) {
+    if (settings.terOverrides[f.schemeCode] !== undefined) return { ter: settings.terOverrides[f.schemeCode], manual: true };
+    if (!terRows) return null;
+    const m = matchTer(f.schemeName, terRows);
+    return m && m.row.direct !== null ? { ter: m.row.direct, name: m.row.name, score: m.score } : null;
+}
+function renderTer() {
+    setMsg($('terNote'), terError, terError ? 'err' : '');
+    const funds = portfolioFunds().filter((f) => isLive(f.schemeCode) || !nav.has(f.schemeCode));
+    const w = weightsOf(funds);
+    let wsum = 0, tsum = 0;
+    funds.forEach((f, i) => { const t = terFor(f); if (t && w[i] > 0) { wsum += w[i]; tsum += t.ter * w[i]; } });
+    const portTer = wsum ? tsum / wsum : null;
+    const line = (f, kind) => {
+        const t = terFor(f);
+        const d = t ? expenseDrag({ ter: t.ter }) : null;
+        const diff = t && portTer !== null && kind !== 'port' ? t.ter - portTer : null;
+        const matched = t ? (t.manual ? 'entered by you' : t.name + (t.score < 1 ? ' (close match)' : '')) : (terRows ? 'no match' : '');
+        return `<tr class="${esc(kind === 'cand' ? 'cand' : '')}">
+            <td><div class="fname">${esc(shortName(f.schemeName))}</div><div class="fmeta">${esc(kind === 'cand' ? 'Candidate' : 'In your portfolio')}</div></td>
+            <td class="num"><input class="terin" data-ter="${esc(f.schemeCode)}" type="number" min="0" max="5" step="0.01" value="${esc(t ? t.ter : '')}" placeholder="—" aria-label="TER for ${esc(shortName(f.schemeName))}">%</td>
+            <td class="num ${esc(diff === null ? '' : diff > 0.005 ? 'neg' : diff < -0.005 ? 'pos' : '')}">${esc(diff === null ? '—' : `${diff > 0 ? '+' : ''}${diff.toFixed(2)} pts`)}</td>
+            <td class="num">${esc(d ? inr(d.perLakhPerYear) : '—')}</td>
+            <td class="num">${esc(d ? inr(d.drag) : '—')}</td>
+            <td class="small">${esc(matched)}${t && t.manual ? ` <button type="button" class="linkbtn" data-ter-reset="${esc(f.schemeCode)}">use AMFI</button>` : ''}</td>
+        </tr>`;
+    };
+    const portRow = portTer === null ? '' : `<tr class="blend"><td><div class="fname">${esc(portfolio()?.name || 'Your portfolio')} — weighted</div><div class="fmeta">${esc(`${funds.length} fund(s)`)}</div></td>
+        <td class="num">${esc(portTer.toFixed(2))}%</td><td class="num">—</td><td class="num">${esc(inr(expenseDrag({ ter: portTer }).perLakhPerYear))}</td><td class="num">${esc(inr(expenseDrag({ ter: portTer }).drag))}</td><td class="small">weighted average</td></tr>`;
+    $('terTable').querySelector('tbody').innerHTML = portRow + candidates().map((c) => line(c, 'cand')).join('')
+        + `<tr class="grp"><td colspan="6">Funds in your portfolio</td></tr>` + funds.map((f) => line(f, 'port')).join('');
+}
+
+// ---------- overlap ----------
+function renderOverlap() {
+    const funds = portfolioFunds().filter((f) => isLive(f.schemeCode) || !nav.has(f.schemeCode));
+    const all = [...candidates().map((c) => ({ ...c, cand: true })), ...funds];
+    const missing = all.filter((f) => !holdings[f.schemeCode]);
+    $('needHoldings').innerHTML = missing.length ? `<div class="need"><div class="lbl">Holdings needed for overlap</div>${missing.map((f) => `
+        <div class="needrow"><span>${esc(shortName(f.schemeName))} <span class="muted">${esc(f.cand ? 'candidate' : '')}</span></span><button class="btn sm" data-upload="${esc(f.schemeCode)}">Upload portfolio file</button></div>`).join('')}</div>` : '';
+
+    const w = weightsOf(funds);
+    const have = funds.map((f, i) => ({ f, w: w[i] })).filter((x) => holdings[x.f.schemeCode] && x.w > 0);
+    const totalW = w.reduce((a, b) => a + b, 0), haveW = have.reduce((a, x) => a + x.w, 0);
+    const portStocks = combineWeights(have.map((x) => equityWeights(holdings[x.f.schemeCode].holdings)), have.map((x) => x.w));
+    const portSectors = combineWeights(have.map((x) => sectorWeights(holdings[x.f.schemeCode].holdings)), have.map((x) => x.w));
+    const nameOf = new Map();
+    for (const f of all) for (const h of holdings[f.schemeCode]?.holdings || []) if (!nameOf.has(h.isin)) nameOf.set(h.isin, h.name || h.isin);
+    const coverage = have.length ? `Your side: ${have.length} of ${funds.length} funds (${Math.round(haveW / (totalW || 1) * 100)}% of the portfolio's weight) have holdings.` : '';
+
+    $('overlapCands').innerHTML = !candidates().length ? '<p class="hint">Add a candidate fund above to see how much of it you already own.</p>' : candidates().map((c) => {
+        const h = holdings[c.schemeCode];
+        if (!h || !have.length) return `<div class="ovl"><div class="fname">${esc(shortName(c.schemeName))}</div><p class="small">${esc(!h ? 'Upload this fund\'s holdings to compare.' : 'Upload holdings for funds in your portfolio to compare.')}</p></div>`;
+        const s = overlap(equityWeights(h.holdings), portStocks), sec = overlap(sectorWeights(h.holdings), portSectors);
+        const level = s.pct >= 50 ? ['high', 'High overlap — much of this fund is already in your portfolio.'] : s.pct >= 25 ? ['mid', 'Moderate overlap.'] : ['low', 'Low overlap — mostly new stocks for you.'];
+        const top = s.common.slice(0, 10).map((x) => `<tr><td>${esc(nameOf.get(x.key) || x.key)}</td><td class="num">${esc(x.a.toFixed(1))}%</td><td class="num">${esc(x.b.toFixed(1))}%</td></tr>`).join('');
+        const secRows = [...new Set([...sectorWeights(h.holdings).keys(), ...portSectors.keys()])]
+            .map((k) => ({ k, a: sectorWeights(h.holdings).get(k) || 0, b: portSectors.get(k) || 0 })).sort((x, y) => (y.a + y.b) - (x.a + x.b)).slice(0, 10);
+        const max = Math.max(1, ...secRows.flatMap((x) => [x.a, x.b]));
+        return `<div class="ovl">
+            <div class="ovlhead"><div><div class="fname">${esc(shortName(c.schemeName))}</div><div class="fmeta">${esc(`holdings for ${h.month} · ${h.holdings.length} stocks`)}</div></div>
+                <div class="kpis"><div class="kpi"><b class="${esc(level[0])}">${esc(s.pct.toFixed(0))}%</b><span>stock overlap</span></div><div class="kpi"><b>${esc(sec.pct.toFixed(0))}%</b><span>sector overlap</span></div><div class="kpi"><b>${esc(s.common.length)}</b><span>stocks in common</span></div></div></div>
+            <p class="small">${esc(level[1])} ${esc(coverage)}</p>
+            <details><summary>Common stocks and sector mix</summary>
+                <div class="two">
+                    <div><div class="lbl">Largest common stocks</div><table class="tbl mini"><thead><tr><th>Stock</th><th class="num">Candidate</th><th class="num">You</th></tr></thead><tbody>${top || '<tr><td colspan="3" class="small">None.</td></tr>'}</tbody></table></div>
+                    <div><div class="lbl">Sectors (share of equity)</div><div class="bars">${secRows.map((x) => `<div class="bar"><span class="bl">${esc(x.k)}</span><span class="bt"><i class="c" style="width:${esc((x.a / max * 100).toFixed(1))}%"></i></span><span class="bv">${esc(x.a.toFixed(1))}%</span><span class="bt"><i class="p" style="width:${esc((x.b / max * 100).toFixed(1))}%"></i></span><span class="bv">${esc(x.b.toFixed(1))}%</span></div>`).join('')}</div>
+                    <div class="lg2"><span><i class="c"></i>Candidate</span><span><i class="p"></i>Your portfolio</span></div></div>
+                </div>
+            </details>
+        </div>`;
+    }).join('');
+
+    // Pairwise matrix over every fund with holdings.
+    const m = all.filter((f) => holdings[f.schemeCode]);
+    $('matrixBox').hidden = m.length < 2;
+    if (m.length >= 2) {
+        const wts = m.map((f) => equityWeights(holdings[f.schemeCode].holdings));
+        const abbr = (f) => { const n = shortName(f.schemeName); return n.length > 18 ? n.slice(0, 17) + '…' : n; };
+        $('matrix').innerHTML = `<thead><tr><th></th>${m.map((f) => `<th title="${esc(f.schemeName)}"><span>${esc(abbr(f))}</span></th>`).join('')}</tr></thead><tbody>`
+            + m.map((a, i) => `<tr><th title="${esc(a.schemeName)}">${esc(abbr(a))}${a.cand ? ' <span class="muted">(cand.)</span>' : ''}</th>${m.map((b, j) => {
+                if (i === j) return '<td class="self">—</td>';
+                const v = overlap(wts[i], wts[j]).pct;
+                return `<td style="background:rgba(51,140,237,${esc((0.08 + v / 100 * 0.85).toFixed(2))})" title="${esc(`${shortName(a.schemeName)} × ${shortName(b.schemeName)}: ${v.toFixed(1)}% overlap`)}" tabindex="0">${esc(v.toFixed(0))}%</td>`;
+            }).join('')}</tr>`).join('') + '</tbody>';
+    }
+}
+
+// ---------- setup UI ----------
+function renderSetup() {
+    $('portfolioSel').innerHTML = portfolios.map((p) => `<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.funds.length)})</option>`).join('') || '<option value="">No portfolios yet</option>';
+    $('portfolioSel').value = portfolio()?.id || '';
+    $('candidates').innerHTML = candidates().map((c, i) => `<span class="cand-chip"><i style="background:${esc(i < MAX_CHART_CANDIDATES ? SERIES[i + 1] : '#64748b')}"></i>${esc(shortName(c.schemeName))}<button type="button" data-uncand="${esc(c.schemeCode)}" aria-label="Remove ${esc(shortName(c.schemeName))}">×</button></span>`).join('')
+        || '<span class="muted small">No candidates yet — search for a fund above (e.g. a flexi-cap or multi-cap fund you\'re considering).</span>';
+    const funds = portfolioFunds();
+    const entered = Object.keys(settings.weights).length;
+    $('weightsNote').textContent = entered ? '— your weights' : '— equal weights';
+    $('weights').innerHTML = funds.map((f) => `<label class="wrow"><span>${esc(shortName(f.schemeName))}</span><input type="number" min="0" max="100" step="1" data-w="${esc(f.schemeCode)}" value="${esc(settings.weights[f.schemeCode] ?? '')}" placeholder="—">%</label>`).join('');
+}
+function renderAll() { renderSetup(); renderRolling(); renderTer(); renderOverlap(); }
+
+async function refreshData() {
+    const codes = [...portfolioFunds().map((f) => String(f.schemeCode)), ...candidates().map((c) => c.schemeCode), BENCH.schemeCode];
+    renderAll();
+    await Promise.all([loadNavs(codes), loadTer(), loadHoldings(codes).catch((err) => setMsg($('status'), err.message, 'err'))]);
+    const failed = codes.filter((c) => nav.get(c)?.error);
+    setMsg($('status'), failed.length ? `NAVs unavailable for ${failed.length} fund(s) right now (mfapi.in) — try again later.` : '', failed.length ? 'err' : '');
+    renderAll();
+}
+
+$('portfolioSel').addEventListener('change', (e) => { settings.portfolioId = e.target.value; saveSettings(); refreshData(); });
+document.querySelectorAll('[data-win]').forEach((b) => b.addEventListener('click', () => { win = +b.dataset.win; renderRolling(); }));
+$('weights').addEventListener('change', (e) => {
+    const code = e.target.dataset.w;
+    if (!code) return;
+    const v = e.target.value === '' ? undefined : Math.max(0, Math.min(100, Number(e.target.value)));
+    if (v === undefined) delete settings.weights[code]; else settings.weights[code] = v;
+    saveSettings(); renderAll();
+});
+$('candidates').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-uncand]');
+    if (!b) return;
+    settings.candidates = settings.candidates.filter((c) => c.schemeCode !== b.dataset.uncand);
+    saveSettings(); renderAll();
+});
+$('terTable').addEventListener('change', (e) => {
+    const code = e.target.dataset.ter;
+    if (!code) return;
+    if (e.target.value === '') delete settings.terOverrides[code];
+    else settings.terOverrides[code] = Math.max(0, Math.min(5, Number(e.target.value)));
+    saveSettings(); renderTer();
+});
+$('terTable').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ter-reset]');
+    if (b) { delete settings.terOverrides[b.dataset.terReset]; saveSettings(); renderTer(); }
+});
+
+// Fund search (mfapi.in can be slow: show progress, give up after 10s; a scheme code is looked up directly).
+let searchTimer = null, searchSeq = 0;
+const showResults = (html) => { $('searchResults').innerHTML = html; $('searchResults').hidden = false; };
+async function searchFunds(q) {
+    if (/^\d{3,7}$/.test(q)) {
+        const body = await (await fetch('https://api.mfapi.in/mf/' + q + '/latest', { signal: AbortSignal.timeout(10000) })).json();
+        return body && body.meta && body.meta.scheme_name ? [{ schemeCode: body.meta.scheme_code, schemeName: body.meta.scheme_name }] : [];
+    }
+    return (await (await fetch('https://api.mfapi.in/mf/search?q=' + encodeURIComponent(q), { signal: AbortSignal.timeout(10000) })).json()).slice(0, 25);
+}
+$('fundSearch').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    const q = $('fundSearch').value.trim();
+    if (q.length < 3) { $('searchResults').hidden = true; return; }
+    searchTimer = setTimeout(async () => {
+        const seq = ++searchSeq;
+        showResults('<li class="small">Searching…</li>');
+        try {
+            const list = await searchFunds(q);
+            if (seq !== searchSeq) return;
+            showResults(list.map((s) => `<li data-code="${esc(s.schemeCode)}" data-name="${esc(s.schemeName)}">${esc(s.schemeName)} <span class="small">${esc(s.schemeCode)}</span></li>`).join('')
+                || '<li class="small">No matches — try fewer words or the AMFI scheme code.</li>');
+        } catch (err) {
+            if (seq === searchSeq) showResults(`<li class="small">${esc(err.name === 'TimeoutError' ? 'mfapi.in didn\'t answer in 10s — edit the text to try again.' : `Search failed (${err.message}).`)}</li>`);
+        }
+    }, 300);
+});
+$('searchResults').addEventListener('click', (e) => {
+    const li = e.target.closest('[data-code]');
+    if (!li) return;
+    $('searchResults').hidden = true; $('fundSearch').value = '';
+    if (settings.candidates.some((c) => c.schemeCode === String(li.dataset.code))) return;
+    if (settings.candidates.length >= 8) { setMsg($('status'), 'Up to 8 candidates — remove one first.', 'err'); return; }
+    settings.candidates.push({ schemeCode: String(li.dataset.code), schemeName: li.dataset.name });
+    saveSettings(); refreshData();
+});
+
+// ---------- upload ----------
+let up = null; // { code, name, sheets: [{ name, rows }], sheet, table, extract }
+function openUpload(code) {
+    const f = [...candidates(), ...portfolioFunds()].find((x) => String(x.schemeCode) === String(code));
+    up = { code: String(code), name: f ? f.schemeName : code };
+    $('uploadTitle').textContent = `Upload holdings — ${shortName(up.name)}`;
+    $('uploadFile').value = ''; $('uploadMap').hidden = true; $('uploadSave').disabled = true; setMsg($('uploadMsg'), '');
+    $('uploadBox').hidden = false;
+    $('uploadBox').scrollIntoView({ behavior: 'smooth' });
+}
+$('app').addEventListener('click', (e) => { const b = e.target.closest('[data-upload]'); if (b) openUpload(b.dataset.upload); });
+$('uploadCancel').addEventListener('click', () => { $('uploadBox').hidden = true; up = null; });
+// Pick the sheet that has a holdings table and mentions the most words of the fund's name.
+function bestSheet(sheets, name) {
+    const words = splitFundName(name).main.toLowerCase().split(/\W+/).filter((w) => w.length > 2 && !['fund', 'the'].includes(w));
+    let best = 0, score = -1;
+    sheets.forEach((s, i) => {
+        const t = detectHoldingsTable(s.rows);
+        if (!t) return;
+        const head = (s.name + ' ' + s.rows.slice(0, t.headerRow + 1).flat().join(' ')).toLowerCase();
+        const sc = words.filter((w) => head.includes(w)).length + 0.5;
+        if (sc > score) { score = sc; best = i; }
+    });
+    return best;
+}
+$('uploadFile').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file || !up) return;
+    setMsg($('uploadMsg'), 'Reading the file…');
+    try {
+        const XLSX = await import('xlsx');
+        const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+        up.source = file.name;
+        up.sheets = wb.SheetNames.map((n) => ({ name: n, rows: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }) }));
+        $('mapSheet').innerHTML = up.sheets.map((s, i) => `<option value="${i}">${esc(s.name)}</option>`).join('');
+        chooseSheet(bestSheet(up.sheets, up.name));
+        setMsg($('uploadMsg'), '');
+    } catch (err) { setMsg($('uploadMsg'), `Couldn't read that file: ${err.message}`, 'err'); }
+});
+function chooseSheet(i) {
+    up.sheet = i;
+    $('mapSheet').value = String(i);
+    const rows = up.sheets[i].rows;
+    up.table = detectHoldingsTable(rows) || { headerRow: 0, cols: { name: -1, isin: -1, industry: -1, pct: -1 } };
+    const header = (rows[up.table.headerRow] || []).map((c, k) => String(c || `Column ${k + 1}`).replace(/\s+/g, ' ').trim());
+    document.querySelectorAll('[data-col]').forEach((sel) => {
+        sel.innerHTML = '<option value="-1">— none —</option>' + header.map((h, k) => `<option value="${k}">${esc(h.slice(0, 40))}</option>`).join('');
+        sel.value = String(up.table.cols[sel.dataset.col]);
+    });
+    $('mapMonth').value = detectPortfolioMonth(rows) || '';
+    $('uploadMap').hidden = false;
+    preview();
+}
+function preview() {
+    const rows = up.sheets[up.sheet].rows;
+    document.querySelectorAll('[data-col]').forEach((sel) => { up.table.cols[sel.dataset.col] = Number(sel.value); });
+    try {
+        up.extract = extractHoldings(rows, up.table);
+        const x = up.extract;
+        setMsg($('mapSummary'), x.holdings.length
+            ? `${x.holdings.length} equity holdings, ${x.equityPct.toFixed(1)}% of NAV${x.skipped ? ` · ${x.skipped} debt/other rows left out` : ''}. Check a few rows below.${x.equityPct > 101 ? ' Weights add up to over 100% — the % column looks wrong.' : ''}`
+            : 'No equity holdings found with these columns — pick the ISIN and % of NAV columns.', x.holdings.length && x.equityPct <= 101 ? 'ok' : 'err');
+        $('mapPreview').querySelector('tbody').innerHTML = x.holdings.slice(0, 8).map((h) => `<tr><td>${esc(h.name)}</td><td class="small">${esc(h.isin)}</td><td class="small">${esc(h.industry)}</td><td class="num">${esc(h.pct.toFixed(2))}</td></tr>`).join('');
+    } catch (err) { up.extract = null; setMsg($('mapSummary'), err.message, 'err'); $('mapPreview').querySelector('tbody').innerHTML = ''; }
+    $('uploadSave').disabled = !(up.extract && up.extract.holdings.length && up.extract.equityPct <= 101 && $('mapMonth').value);
+}
+$('mapSheet').addEventListener('change', (e) => chooseSheet(Number(e.target.value)));
+document.querySelectorAll('[data-col]').forEach((sel) => sel.addEventListener('change', preview));
+$('mapMonth').addEventListener('input', preview);
+$('uploadSave').addEventListener('click', async () => {
+    setMsg($('uploadMsg'), 'Saving…');
+    try {
+        const doc = { month: $('mapMonth').value, source: up.source, holdings: up.extract.holdings };
+        const r = await api('holdings/' + up.code, { method: 'POST', body: JSON.stringify(doc) });
+        settings.holdings[up.code] = r.index;
+        holdings[up.code] = doc;
+        $('uploadBox').hidden = true; up = null;
+        renderOverlap();
+    } catch (err) { setMsg($('uploadMsg'), err.message, 'err'); }
+});
+
+// ---------- start ----------
+(async () => {
+    try {
+        const me = await api('me');
+        if (!me.email) { $('gate').hidden = false; return; }
+        $('app').hidden = false;
+        const [list, s] = await Promise.all([api('portfolios'), api('analyzer')]);
+        portfolios = list.portfolios; settings = s;
+        if (!portfolios.some((p) => p.id === settings.portfolioId)) settings.portfolioId = portfolios[0]?.id || null;
+        await refreshData();
+    } catch (err) { $('gate').hidden = false; setMsg($('status'), err.message, 'err'); }
+})();
+</script>
+
+</Layout>
+
+<style is:global>
+nav { display: flex; align-items: center; justify-content: space-between; padding: 0 40px; height: 52px; background: rgba(9,9,11,0.94); backdrop-filter: blur(12px); border-bottom: 1px solid rgba(255,255,255,0.06); position: sticky; top: 0; z-index: 50; }
+.nav-back { font-size: 0.85rem; color: #a1a1aa; }
+.nav-back:hover { color: #e4e4e7; text-decoration: none; }
+.page { max-width: 1080px; margin: 0 auto; padding: 40px 24px 80px; }
+.page-hdr { text-align: center; margin-bottom: 28px; }
+h1 { font-size: 1.75rem; font-weight: 800; letter-spacing: -0.03em; margin-bottom: 8px; background: linear-gradient(135deg, #60a5fa, #a78bfa); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
+h2 { font-size: 1.05rem; font-weight: 700; color: #f1f5f9; margin: 0 0 4px; }
+.sub { color: #a1a1aa; font-size: 0.85rem; max-width: 680px; margin: 0 auto; line-height: 1.6; }
+.card { background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 20px 22px; margin-bottom: 16px; }
+.card.narrow { max-width: 520px; margin: 0 auto 16px; }
+.label, .lbl { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #94a3b8; margin-bottom: 6px; }
+.hint { font-size: 0.8rem; color: #94a3b8; margin: 0 0 12px; line-height: 1.5; }
+.small { font-size: 0.72rem; color: #94a3b8; }
+.muted { color: #64748b; }
+.foot { font-size: 0.75rem; color: #94a3b8; margin: 8px 0 0; }
+.msg { font-size: 0.82rem; color: #94a3b8; min-height: 1.2em; margin: 6px 0; }
+.msg.err { color: #fca5a5; } .msg.ok { color: #86efac; }
+.btn { display: inline-block; background: #0f172a; border: 1px solid #334155; color: #e2e8f0; border-radius: 8px; padding: 9px 14px; font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer; text-decoration: none; }
+.btn:hover { border-color: #60a5fa; text-decoration: none; }
+.btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+.btn.sm { padding: 5px 10px; font-size: 0.75rem; }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.linkbtn { background: none; border: 0; color: #60a5fa; cursor: pointer; font: inherit; padding: 0 0 0 4px; }
+.row { display: flex; gap: 8px; align-items: center; }
+.row.end { justify-content: flex-end; margin-top: 14px; }
+input, select { background: #0f172a; border: 1px solid #334155; border-radius: 8px; color: #e2e8f0; padding: 8px 10px; font: inherit; font-size: 0.85rem; }
+input:focus, select:focus { outline: none; border-color: #60a5fa; }
+label { display: flex; flex-direction: column; gap: 6px; font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #94a3b8; }
+.setup { display: flex; gap: 20px; flex-wrap: wrap; align-items: flex-start; }
+.setup select { min-width: 220px; text-transform: none; letter-spacing: 0; font-weight: 400; }
+.grow { flex: 1; min-width: 280px; }
+.search { position: relative; }
+.search input { width: 100%; }
+#searchResults { list-style: none; position: absolute; left: 0; right: 0; top: 100%; z-index: 10; background: #0f172a; border: 1px solid #334155; border-radius: 8px; max-height: 280px; overflow-y: auto; margin: 4px 0 0; padding: 0; }
+#searchResults li { padding: 8px 11px; font-size: 0.82rem; cursor: pointer; color: #e2e8f0; border-bottom: 1px solid rgba(51,65,85,0.5); }
+#searchResults li:hover { background: #1e293b; }
+.cands { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.cand-chip { display: inline-flex; align-items: center; gap: 6px; background: #0f172a; border: 1px solid #334155; border-radius: 999px; padding: 3px 4px 3px 10px; font-size: 0.8rem; color: #e2e8f0; }
+.cand-chip i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.cand-chip button { background: none; border: 0; color: #94a3b8; cursor: pointer; font-size: 1rem; line-height: 1; padding: 0 6px; }
+.cand-chip button:hover { color: #f1f5f9; }
+details summary { cursor: pointer; font-size: 0.8rem; color: #cbd5e1; margin-top: 14px; }
+.weights { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 6px 16px; }
+.wrow { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 0.8rem; color: #cbd5e1; }
+.wrow input { width: 70px; padding: 4px 8px; text-align: right; }
+.cardhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.seg { display: inline-flex; border: 1px solid #334155; border-radius: 8px; overflow: hidden; }
+.seg button { background: #0f172a; border: 0; color: #cbd5e1; padding: 6px 12px; font: inherit; font-size: 0.8rem; cursor: pointer; }
+.seg button + button { border-left: 1px solid #334155; }
+.seg button.on { background: #1e3a8a; color: #fff; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 4px 0 8px; font-size: 0.78rem; color: #cbd5e1; }
+.lg { display: inline-flex; align-items: center; gap: 6px; }
+.lg i { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+.lg i.dash { background: repeating-linear-gradient(90deg, #94a3b8 0 5px, transparent 5px 8px) !important; }
+.chartbox { position: relative; height: 340px; }
+.scroll { overflow-x: auto; }
+.tbl { width: 100%; border-collapse: collapse; font-size: 0.82rem; margin-top: 12px; }
+.tbl th { text-align: left; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; color: #94a3b8; padding: 6px 8px; border-bottom: 1px solid #334155; white-space: nowrap; }
+.tbl td { padding: 8px; border-bottom: 1px solid rgba(51,65,85,0.6); color: #e2e8f0; vertical-align: top; }
+.tbl .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tbl.mini { margin-top: 4px; font-size: 0.78rem; }
+.tbl tr.blend td { background: rgba(51,140,237,0.08); }
+.tbl tr.grp td { padding: 14px 8px 4px; font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #94a3b8; border-bottom: 1px solid #334155; }
+.fname { color: #f1f5f9; font-weight: 500; }
+.fmeta { font-size: 0.72rem; color: #94a3b8; margin-top: 2px; }
+.warn { color: #fbbf24; }
+.neg { color: #fca5a5; } .pos { color: #86efac; }
+.terin { width: 64px; padding: 3px 6px; text-align: right; font-variant-numeric: tabular-nums; }
+.need { border: 1px dashed #475569; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+.needrow { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 5px 0; font-size: 0.85rem; color: #e2e8f0; }
+.ovl { border-top: 1px solid #334155; padding: 14px 0; }
+.ovlhead { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: center; }
+.kpis { display: flex; gap: 22px; }
+.kpi { display: flex; flex-direction: column; align-items: flex-end; }
+.kpi b { font-size: 1.35rem; color: #f1f5f9; font-variant-numeric: tabular-nums; }
+.kpi b.high { color: #fca5a5; } .kpi b.mid { color: #fcd34d; } .kpi b.low { color: #86efac; }
+.kpi span { font-size: 0.7rem; color: #94a3b8; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 10px; }
+.bars { display: flex; flex-direction: column; gap: 5px; }
+.bar { display: grid; grid-template-columns: 130px 1fr 44px 1fr 44px; align-items: center; gap: 6px; font-size: 0.74rem; color: #cbd5e1; }
+.bl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bt { height: 8px; background: rgba(51,65,85,0.5); border-radius: 4px; overflow: hidden; }
+.bt i { display: block; height: 100%; border-radius: 0 4px 4px 0; }
+.bt i.c, .lg2 i.c { background: #e76624; } .bt i.p, .lg2 i.p { background: #338ced; }
+.bv { text-align: right; font-variant-numeric: tabular-nums; color: #94a3b8; }
+.lg2 { display: flex; gap: 14px; font-size: 0.72rem; color: #94a3b8; margin-top: 8px; }
+.lg2 i { display: inline-block; width: 10px; height: 8px; border-radius: 2px; margin-right: 5px; }
+.matrix { border-collapse: separate; border-spacing: 2px; font-size: 0.74rem; margin-top: 6px; }
+.matrix th { color: #94a3b8; font-weight: 500; padding: 4px 6px; text-align: right; white-space: nowrap; }
+.matrix thead th { height: 120px; vertical-align: bottom; text-align: left; }
+.matrix thead th span { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); }
+.matrix td { width: 44px; height: 30px; text-align: center; color: #f1f5f9; border-radius: 4px; font-variant-numeric: tabular-nums; }
+.matrix td:hover, .matrix td:focus { outline: 2px solid #f1f5f9; outline-offset: -2px; }
+.matrix td.self { color: #475569; background: transparent; }
+.mapgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 14px; margin-top: 14px; }
+.mapgrid select, .mapgrid input { text-transform: none; letter-spacing: 0; font-weight: 400; }
+#uploadFile { margin-top: 4px; }
+@media (max-width: 720px) {
+    nav { padding: 0 20px; }
+    .two, .mapgrid { grid-template-columns: 1fr; }
+    .kpis { gap: 14px; }
+    .chartbox { height: 280px; }
+    .bar { grid-template-columns: 90px 1fr 40px 1fr 40px; }
+    .tbl td:first-child { min-width: 170px; }
+    .page { padding: 24px 14px 60px; }
+    .card { padding: 16px 14px; }
+}
+</style>

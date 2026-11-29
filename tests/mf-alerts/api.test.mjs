@@ -24,7 +24,7 @@ function harness() {
     if (cookie) headers.cookie = cookie;
     if (origin) headers.origin = origin;
     const request = new Request(`${SITE}/api/mf/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-    const res = await handle({ request, env, params: { route: path.split('/') } }, { mailer, fetchImpl: navFetch });
+    const res = await handle({ request, env, params: { route: path.split('?')[0].split('/') } }, { mailer, fetchImpl: navFetch });
     const setCookie = res.headers.get('set-cookie');
     return { status: res.status, body: await res.json(), cookie: setCookie && setCookie.split(';')[0] };
   }
@@ -186,4 +186,47 @@ test('a code that cannot be emailed says so instead of pretending', async () => 
   const res = await handle({ request, env, params: { route: ['auth', 'code'] } }, { mailer: async () => { throw new Error('mail server rejected login (check GMAIL_USER / GMAIL_APP_PASSWORD): 535'); } });
   assert.equal(res.status, 502);
   assert.match((await res.json()).error, /Couldn't send the code: mail server rejected login/);
+});
+
+// ---------- Analyzer ----------
+test('analyzer settings and holdings are per user, validated, and indexed', async () => {
+  const h = harness();
+  const me = await h.signIn(MASTER);
+  const empty = await h.call('GET', 'analyzer', undefined, { cookie: me });
+  assert.deepEqual(empty.body, { candidates: [], weights: {}, terOverrides: {}, portfolioId: null, holdings: {} });
+  const saved = await h.call('POST', 'analyzer', { candidates: [{ schemeCode: '122639', schemeName: 'PPFAS' }], weights: { 122639: 40 } }, { cookie: me });
+  assert.equal(saved.status, 200);
+  assert.equal((await h.call('POST', 'analyzer', { candidates: [{ schemeCode: 'x' }] }, { cookie: me })).status, 400);
+
+  const up = await h.call('POST', 'holdings/122639', { month: '2026-10', source: 'ppfas.xlsx', holdings: [{ isin: 'INE040A01034', name: 'HDFC Bank', industry: 'Banks', pct: 8 }] }, { cookie: me });
+  assert.equal(up.status, 200);
+  assert.deepEqual({ ...up.body.index, uploadedAt: 'x' }, { month: '2026-10', count: 1, equityPct: 8, uploadedAt: 'x' });
+  const settings = (await h.call('GET', 'analyzer', undefined, { cookie: me })).body;
+  assert.equal(settings.candidates[0].schemeCode, '122639');
+  assert.equal(settings.holdings['122639'].count, 1); // saving settings never drops the holdings index
+  const got = await h.call('GET', 'holdings?codes=122639,125497,bad', undefined, { cookie: me });
+  assert.deepEqual(Object.keys(got.body), ['122639']);
+  assert.equal(got.body['122639'].holdings[0].isin, 'INE040A01034');
+  assert.equal((await h.call('POST', 'holdings/122639', { month: '2026-10', holdings: [] }, { cookie: me })).status, 400);
+
+  // Another user sees none of it.
+  await h.call('POST', 'access/grant', { email: 'friend@example.com' }, { cookie: me });
+  const friend = await h.signIn('friend@example.com');
+  assert.deepEqual((await h.call('GET', 'analyzer', undefined, { cookie: friend })).body.holdings, {});
+  assert.deepEqual((await h.call('GET', 'holdings?codes=122639', undefined, { cookie: friend })).body, {});
+
+  assert.equal((await h.call('DELETE', 'holdings/122639', undefined, { cookie: me })).status, 200);
+  assert.deepEqual((await h.call('GET', 'analyzer', undefined, { cookie: me })).body.holdings, {});
+  assert.equal((await h.call('DELETE', 'holdings/122639', undefined, { cookie: me })).status, 404);
+  assert.equal((await h.call('GET', 'analyzer')).status, 401);
+});
+
+test('NAV history is proxied for signed-in users only, trimmed to what the page needs', async () => {
+  const h = harness();
+  assert.equal((await h.call('GET', 'nav/122639')).status, 401);
+  const me = await h.signIn(MASTER);
+  const r = await h.call('GET', 'nav/122639', undefined, { cookie: me });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.data, [{ date: '30-10-2026', nav: '93' }, { date: '01-06-2026', nav: '100' }]);
+  assert.equal((await h.call('GET', 'nav/abc', undefined, { cookie: me })).status, 404);
 });

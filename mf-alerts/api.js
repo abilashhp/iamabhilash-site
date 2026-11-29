@@ -9,14 +9,20 @@
 // Signed in: POST auth/logout
 //           GET/POST portfolios, DELETE portfolios/:id   (own portfolios only)
 //           GET status, POST run, POST test-email/:id     (own portfolios only)
+//           GET/POST analyzer                    the analyzer's saved settings (+ holdings index)
+//           GET holdings?codes=1,2  POST/DELETE holdings/:code   uploaded fund holdings
+//           GET nav/:code                        a scheme's NAV history (mfapi's full-history
+//                                                endpoint sends no CORS header), edge-cached
 // Master:   GET access, POST access/grant | access/revoke | access/dismiss {email}
-import { LIMITS, readJson, runChecks, validatePortfolio } from './core.js';
+import { LIMITS, fetchSchemeHistory, readJson, runChecks, validatePortfolio } from './core.js';
+import { HOLDINGS_LIMITS, validateAnalyzerSettings, validateHoldings } from './analyzer.js';
 import {
   dismissRequest, endSession, getAccess, grantAccess, isAdmin, requestAccess, requestCode, revokeAccess,
   sessionCookie, sessionUser, verifyCode,
 } from './auth.js';
 
 const TEST_EMAIL_COOLDOWN_S = 600;
+const NAV_CACHE_S = 6 * 3600; // NAVs change once a day
 
 function json(body, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers } });
@@ -108,6 +114,61 @@ export async function handle({ request, env, params, waitUntil }, { mailer, fetc
     }
     if (resource === 'run' && method === 'POST') {
       return json(await runChecks(env, { owner: user, mailer, fetchImpl, trigger: 'manual' }));
+    }
+    if (resource === 'nav' && method === 'GET' && sub && /^\d{3,7}$/.test(sub)) {
+      // Cloudflare's edge cache (not KV: no write limits); absent in tests.
+      const cache = typeof caches !== 'undefined' ? caches.default : null;
+      const cacheKey = new Request(`https://nav-cache.internal/${sub}`);
+      const hit = cache && await cache.match(cacheKey);
+      if (hit) return new Response(hit.body, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+      let body;
+      try { body = await fetchSchemeHistory(sub, fetchImpl); } catch (err) { return json({ error: `NAV source: ${err.message}` }, 502); }
+      const slim = JSON.stringify({ meta: { scheme_name: body.meta && body.meta.scheme_name, scheme_category: body.meta && body.meta.scheme_category }, data: body.data.map((p) => ({ date: p.date, nav: p.nav })) });
+      if (cache) {
+        const put = cache.put(cacheKey, new Response(slim, { headers: { 'content-type': 'application/json', 'cache-control': `public, max-age=${NAV_CACHE_S}` } }));
+        if (waitUntil) waitUntil(put); else await put;
+      }
+      return new Response(slim, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    }
+    // ---------- analyzer (per user: settings, and one key per uploaded fund) ----------
+    if (resource === 'analyzer' || resource === 'holdings') {
+      const settingsKey = `analyzer:${user}`;
+      const settings = await readJson(env.MF_KV, settingsKey, { candidates: [], weights: {}, terOverrides: {}, portfolioId: null, holdings: {} });
+      settings.holdings = settings.holdings || {};
+      if (resource === 'analyzer' && method === 'GET' && !sub) return json(settings);
+      if (resource === 'analyzer' && method === 'POST' && !sub) {
+        const next = { ...validateAnalyzerSettings(await body(request)), holdings: settings.holdings };
+        await env.MF_KV.put(settingsKey, JSON.stringify(next));
+        return json(next);
+      }
+      if (resource === 'holdings' && method === 'GET' && !sub) {
+        const codes = [...new Set((new URL(request.url).searchParams.get('codes') || '').split(',').filter((c) => /^\d{3,7}$/.test(c)))].slice(0, 60);
+        const out = {};
+        await Promise.all(codes.filter((c) => settings.holdings[c]).map(async (c) => { out[c] = await readJson(env.MF_KV, `holdings:${user}:${c}`, null); }));
+        return json(out);
+      }
+      if (resource === 'holdings' && sub && /^\d{3,7}$/.test(sub)) {
+        const key = `holdings:${user}:${sub}`;
+        if (method === 'POST') {
+          const h = validateHoldings(await body(request));
+          if (!settings.holdings[sub] && Object.keys(settings.holdings).length >= HOLDINGS_LIMITS.perUser) {
+            return json({ error: `At most ${HOLDINGS_LIMITS.perUser} funds' holdings can be saved.` }, 400);
+          }
+          const doc = { ...h, uploadedAt: new Date().toISOString() };
+          await env.MF_KV.put(key, JSON.stringify(doc));
+          settings.holdings[sub] = { month: h.month, count: h.holdings.length, equityPct: +h.holdings.reduce((a, x) => a + x.pct, 0).toFixed(2), uploadedAt: doc.uploadedAt };
+          await env.MF_KV.put(settingsKey, JSON.stringify(settings));
+          return json({ saved: sub, index: settings.holdings[sub] });
+        }
+        if (method === 'DELETE') {
+          if (!settings.holdings[sub]) return json({ error: 'No holdings saved for that fund.' }, 404);
+          await env.MF_KV.delete(key);
+          delete settings.holdings[sub];
+          await env.MF_KV.put(settingsKey, JSON.stringify(settings));
+          return json({ deleted: sub });
+        }
+      }
+      return json({ error: 'Not found.' }, 404);
     }
     if (resource === 'test-email' && method === 'POST' && sub) {
       const p = (await readJson(env.MF_KV, 'portfolios', [])).find((x) => x.id === sub && x.owner === user);

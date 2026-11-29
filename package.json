@@ -15,7 +15,9 @@
   },
   "dependencies": {
     "@astrojs/sitemap": "^3.7.4",
-    "astro": "^6.4.4"
+    "astro": "^6.4.4",
+    "chart.js": "^4.6.2",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "wrangler": "^4.156.0"
