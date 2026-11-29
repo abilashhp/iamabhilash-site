@@ -76,7 +76,12 @@ import Layout from '../../layouts/Layout.astro';
 
         <section class="card">
             <h2>Overlap</h2>
-            <p class="hint">From each fund's monthly portfolio disclosure, which you upload once a month from the fund house's website (Excel or CSV — the file never leaves your browser except as the parsed list of stocks). Overlap compares the equity part of each portfolio: Σ of the smaller weight of every stock (or sector) both hold.</p>
+            <p class="hint">From each fund's monthly portfolio disclosure. “Fetch latest” pulls the newest file from the fund house's website for every supported fund (and skips funds already up to date); for others, download the file yourself and upload it (Excel, CSV or ZIP). Files are read in your browser; only the list of stocks is saved. Overlap compares the equity part of each portfolio: Σ of the smaller weight of every stock (or sector) both hold.</p>
+            <div class="fetchbar">
+                <button class="btn primary" id="fetchAmcBtn" type="button">Fetch latest from AMC websites</button>
+                <span class="small">Supported: PPFAS, SBI, Nippon India, DSP, Mirae Asset. Others (e.g. HDFC, whose site blocks automated downloads): upload the file.</span>
+            </div>
+            <div id="fetchStatus"></div>
             <div id="needHoldings"></div>
             <div id="overlapCands"></div>
             <div id="matrixBox" hidden>
@@ -89,7 +94,7 @@ import Layout from '../../layouts/Layout.astro';
         <section class="card" id="uploadBox" hidden>
             <h2 id="uploadTitle">Upload holdings</h2>
             <p class="hint">Download the fund's latest monthly portfolio from its AMC website and choose it here. Workbooks with a sheet per scheme are fine — pick the right sheet.</p>
-            <input type="file" id="uploadFile" accept=".xlsx,.xls,.xlsb,.csv,.ods">
+            <input type="file" id="uploadFile" accept=".xlsx,.xls,.xlsb,.csv,.ods,.zip">
             <div id="uploadMap" hidden>
                 <div class="mapgrid">
                     <label>Sheet <select id="mapSheet"></select></label>
@@ -118,7 +123,7 @@ import {
 import {
     navSeries, rollingReturns, rollingStats, blendRolling, parseTerCsv, matchTer, expenseDrag,
     detectHoldingsTable, detectPortfolioMonth, extractHoldings, equityWeights, sectorWeights, combineWeights, overlap,
-    splitFundName,
+    splitFundName, matchSheet, confidentMatch, nameScore,
 } from '../../../mf-alerts/analyzer.js';
 import { fundCategory } from '../../../mf-alerts/core.js';
 
@@ -165,7 +170,7 @@ async function fetchNav(code) {
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const body = await res.json();
             if (!body || !Array.isArray(body.data) || !body.data.length) throw new Error('no NAV data');
-            return { series: navSeries(body.data), category: fundCategory(body.meta && body.meta.scheme_category), name: body.meta && body.meta.scheme_name };
+            return { series: navSeries(body.data), category: fundCategory(body.meta && body.meta.scheme_category), name: body.meta && body.meta.scheme_name, house: body.meta && body.meta.fund_house };
         } catch (err) { last = err; await new Promise((r) => setTimeout(r, 800 * (i + 1))); }
     }
     return { series: [], error: last ? last.message : 'failed' };
@@ -520,46 +525,149 @@ $('searchResults').addEventListener('click', (e) => {
     saveSettings(); refreshData();
 });
 
+// ---------- fetch from AMC websites ----------
+// Per fund: { state: 'saved' | 'current' | 'review' | 'manual' | 'error', note }.
+const fetchResults = new Map();
+const reviews = new Map(); // code -> prepared workbook for the upload panel
+const STATE_ICON = { saved: '✓', current: '=', review: '?', manual: '·', error: '!' };
+function renderFetchStatus() {
+    const funds = [...candidates(), ...portfolioFunds()].filter((f) => fetchResults.has(String(f.schemeCode)));
+    $('fetchStatus').innerHTML = funds.length ? `<div class="fetchlist">${funds.map((f) => {
+        const r = fetchResults.get(String(f.schemeCode));
+        const action = r.state === 'review' ? `<button class="btn sm" data-upload="${esc(f.schemeCode)}">Check &amp; save</button>`
+            : r.state === 'manual' || r.state === 'error' ? `<button class="btn sm" data-upload="${esc(f.schemeCode)}">Upload</button>` : '';
+        return `<div class="fetchrow st-${esc(r.state)}"><span class="ic">${esc(STATE_ICON[r.state])}</span><span class="fn">${esc(shortName(f.schemeName))}</span><span class="small">${esc(r.note)}</span>${action}</div>`;
+    }).join('')}</div>` : '';
+}
+async function amcFile(amc, url) {
+    const res = await fetch(`/api/mf/amc/file?amc=${encodeURIComponent(amc)}&url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(120000) });
+    if (!res.ok) { let m = `HTTP ${res.status}`; try { m = (await res.json()).error || m; } catch { /* binary */ } throw new Error(m); }
+    return res.arrayBuffer();
+}
+const fileName = (url) => decodeURIComponent(url.split('/').pop().split('?')[0]);
+async function saveFetched(f, sheets, m, month, source) {
+    const sheet = sheets[m.index];
+    const table = sheet && detectHoldingsTable(sheet.rows);
+    const x = table ? extractHoldings(sheet.rows, table) : { holdings: [], equityPct: 0 };
+    const code = String(f.schemeCode);
+    if (!table || !confidentMatch(m, x)) {
+        reviews.set(code, { sheets, source, sheet: Math.max(0, m.index), month });
+        fetchResults.set(code, { state: 'review', note: `${source}: not sure which sheet is this fund${sheet ? ` (best guess: ${sheet.name})` : ''}` });
+        return;
+    }
+    const doc = { month, source: `${source} · ${sheet.name}`, holdings: x.holdings };
+    const r = await api('holdings/' + code, { method: 'POST', body: JSON.stringify(doc) });
+    settings.holdings[code] = r.index; holdings[code] = doc; reviews.delete(code);
+    fetchResults.set(code, { state: 'saved', note: `${month} · ${x.holdings.length} stocks · sheet ${sheet.name}` });
+}
+async function fetchFromAmcs() {
+    const btn = $('fetchAmcBtn');
+    btn.disabled = true;
+    const funds = [...candidates(), ...portfolioFunds()].filter((f) => isLive(f.schemeCode) || !nav.has(String(f.schemeCode)));
+    const groups = new Map();
+    for (const f of funds) {
+        const house = nav.get(String(f.schemeCode))?.house || '';
+        if (!groups.has(house)) groups.set(house, []);
+        groups.get(house).push(f);
+    }
+    let done = 0;
+    for (const [house, list] of groups) {
+        setMsg($('status'), `Fetching from AMC websites… ${house || 'unknown fund house'} (${++done} of ${groups.size})`);
+        try {
+            if (!house) throw new Error('fund house unknown (NAV data not loaded)');
+            const info = await api('amc/latest?house=' + encodeURIComponent(house));
+            if (info.unsupported) { list.forEach((f) => fetchResults.set(String(f.schemeCode), { state: 'manual', note: info.unsupported })); continue; }
+            const month = info.files[0].month;
+            const todo = list.filter((f) => {
+                const have = settings.holdings[String(f.schemeCode)];
+                if (have && have.month >= month) { fetchResults.set(String(f.schemeCode), { state: 'current', note: `already have ${have.month}, the latest ${info.name} has published` }); return false; }
+                return true;
+            });
+            if (!todo.length) continue;
+            if (info.files[0].kind === 'scheme') {
+                // One file per scheme: pick each fund's by title.
+                for (const f of todo) {
+                    const best = info.files.map((file) => ({ file, sc: nameScore(file.title, f.schemeName) })).sort((a, b) => b.sc - a.sc)[0];
+                    if (!best || best.sc < 0.9) { fetchResults.set(String(f.schemeCode), { state: 'manual', note: `no ${month} file found for this scheme on ${info.name}'s site` }); continue; }
+                    const sheets = await workbookSheets(await amcFile(info.amc, best.file.url));
+                    const m = matchSheet(sheets, f.schemeName);
+                    // The file was chosen by its exact title, so a single holdings sheet is this fund.
+                    const only = sheets.filter((sh) => detectHoldingsTable(sh.rows)).length === 1;
+                    await saveFetched(f, sheets, only ? { index: sheets.findIndex((sh) => detectHoldingsTable(sh.rows)), score: best.sc, margin: 1 } : m, month, fileName(best.file.url));
+                }
+            } else {
+                const file = info.files[0];
+                const buf = await amcFile(info.amc, file.url);
+                const sheets = file.kind === 'zip' ? await zipSheets(buf, file.member) : await workbookSheets(buf);
+                for (const f of todo) await saveFetched(f, sheets, matchSheet(sheets, f.schemeName), month, fileName(file.url));
+            }
+        } catch (err) {
+            list.filter((f) => !fetchResults.has(String(f.schemeCode)) || fetchResults.get(String(f.schemeCode)).state === 'error')
+                .forEach((f) => fetchResults.set(String(f.schemeCode), { state: 'error', note: `couldn't fetch: ${err.message}` }));
+        }
+        renderFetchStatus(); renderOverlap();
+    }
+    const n = (st) => [...fetchResults.values()].filter((r) => r.state === st).length;
+    setMsg($('status'), `AMC fetch done: ${n('saved')} saved, ${n('current')} already current, ${n('review')} to check, ${n('manual') + n('error')} to upload yourself.`, 'ok');
+    btn.disabled = false;
+    renderFetchStatus(); renderOverlap();
+}
+$('fetchAmcBtn').addEventListener('click', fetchFromAmcs);
+
 // ---------- upload ----------
 let up = null; // { code, name, sheets: [{ name, rows }], sheet, table, extract }
-function openUpload(code) {
+// prepared: { sheets, source, sheet, month } from a fetched file that needs a human check.
+function openUpload(code, prepared = null) {
     const f = [...candidates(), ...portfolioFunds()].find((x) => String(x.schemeCode) === String(code));
     up = { code: String(code), name: f ? f.schemeName : code };
-    $('uploadTitle').textContent = `Upload holdings — ${shortName(up.name)}`;
+    $('uploadTitle').textContent = `${prepared ? 'Check holdings' : 'Upload holdings'} — ${shortName(up.name)}`;
     $('uploadFile').value = ''; $('uploadMap').hidden = true; $('uploadSave').disabled = true; setMsg($('uploadMsg'), '');
+    $('uploadFile').hidden = !!prepared;
     $('uploadBox').hidden = false;
+    if (prepared) {
+        Object.assign(up, { sheets: prepared.sheets, source: prepared.source });
+        $('mapSheet').innerHTML = up.sheets.map((sh, i) => `<option value="${i}">${esc(sh.name)}</option>`).join('');
+        chooseSheet(prepared.sheet, prepared.month);
+        setMsg($('uploadMsg'), `From ${prepared.source}. The sheet match wasn't certain — check the sheet and a few rows, then save.`);
+    }
     $('uploadBox').scrollIntoView({ behavior: 'smooth' });
 }
-$('app').addEventListener('click', (e) => { const b = e.target.closest('[data-upload]'); if (b) openUpload(b.dataset.upload); });
+$('app').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-upload]');
+    if (b) openUpload(b.dataset.upload, reviews.get(b.dataset.upload) || null);
+});
 $('uploadCancel').addEventListener('click', () => { $('uploadBox').hidden = true; up = null; });
-// Pick the sheet that has a holdings table and mentions the most words of the fund's name.
+// The sheet for a fund: best name match (titles, or an index sheet), else the first with a holdings table.
 function bestSheet(sheets, name) {
-    const words = splitFundName(name).main.toLowerCase().split(/\W+/).filter((w) => w.length > 2 && !['fund', 'the'].includes(w));
-    let best = 0, score = -1;
-    sheets.forEach((s, i) => {
-        const t = detectHoldingsTable(s.rows);
-        if (!t) return;
-        const head = (s.name + ' ' + s.rows.slice(0, t.headerRow + 1).flat().join(' ')).toLowerCase();
-        const sc = words.filter((w) => head.includes(w)).length + 0.5;
-        if (sc > score) { score = sc; best = i; }
-    });
-    return best;
+    const m = matchSheet(sheets, name);
+    return m.score > 0 ? m.index : Math.max(0, sheets.findIndex((sh) => detectHoldingsTable(sh.rows)));
+}
+async function workbookSheets(buf) {
+    const XLSX = await import('xlsx');
+    const wb = XLSX.read(buf, { type: 'array' });
+    return wb.SheetNames.map((n) => ({ name: n, rows: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }) }));
+}
+// A ZIP of workbooks (DSP): the sheets of every entry whose name contains `member`.
+async function zipSheets(buf, member) {
+    const { unzipSync } = await import('fflate');
+    const files = unzipSync(new Uint8Array(buf), { filter: (f) => /\.xlsx?$/i.test(f.name) && (!member || f.name.toLowerCase().includes(member)) });
+    const out = [];
+    for (const [name, bytes] of Object.entries(files)) for (const sh of await workbookSheets(bytes)) out.push({ ...sh, name: `${sh.name}` , file: name });
+    return out;
 }
 $('uploadFile').addEventListener('change', async (e) => {
     const file = e.target.files[0];
     if (!file || !up) return;
     setMsg($('uploadMsg'), 'Reading the file…');
     try {
-        const XLSX = await import('xlsx');
-        const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
         up.source = file.name;
-        up.sheets = wb.SheetNames.map((n) => ({ name: n, rows: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }) }));
+        up.sheets = /\.zip$/i.test(file.name) ? await zipSheets(await file.arrayBuffer(), '') : await workbookSheets(await file.arrayBuffer());
         $('mapSheet').innerHTML = up.sheets.map((s, i) => `<option value="${i}">${esc(s.name)}</option>`).join('');
         chooseSheet(bestSheet(up.sheets, up.name));
         setMsg($('uploadMsg'), '');
     } catch (err) { setMsg($('uploadMsg'), `Couldn't read that file: ${err.message}`, 'err'); }
 });
-function chooseSheet(i) {
+function chooseSheet(i, month = '') {
     up.sheet = i;
     $('mapSheet').value = String(i);
     const rows = up.sheets[i].rows;
@@ -569,7 +677,7 @@ function chooseSheet(i) {
         sel.innerHTML = '<option value="-1">— none —</option>' + header.map((h, k) => `<option value="${k}">${esc(h.slice(0, 40))}</option>`).join('');
         sel.value = String(up.table.cols[sel.dataset.col]);
     });
-    $('mapMonth').value = detectPortfolioMonth(rows) || '';
+    $('mapMonth').value = month || detectPortfolioMonth(rows) || '';
     $('uploadMap').hidden = false;
     preview();
 }
@@ -596,8 +704,10 @@ $('uploadSave').addEventListener('click', async () => {
         const r = await api('holdings/' + up.code, { method: 'POST', body: JSON.stringify(doc) });
         settings.holdings[up.code] = r.index;
         holdings[up.code] = doc;
+        reviews.delete(up.code);
+        fetchResults.set(up.code, { state: 'saved', note: `saved from ${doc.source} (${doc.holdings.length} stocks, ${doc.month})` });
         $('uploadBox').hidden = true; up = null;
-        renderOverlap();
+        renderFetchStatus(); renderOverlap();
     } catch (err) { setMsg($('uploadMsg'), err.message, 'err'); }
 });
 
@@ -686,6 +796,15 @@ details summary { cursor: pointer; font-size: 0.8rem; color: #cbd5e1; margin-top
 .warn { color: #fbbf24; }
 .neg { color: #fca5a5; } .pos { color: #86efac; }
 .terin { width: 64px; padding: 3px 6px; text-align: right; font-variant-numeric: tabular-nums; }
+.fetchbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.fetchlist { border: 1px solid #334155; border-radius: 10px; padding: 6px 12px; margin-bottom: 12px; }
+.fetchrow { display: grid; grid-template-columns: 18px minmax(160px, 260px) 1fr auto; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid rgba(51,65,85,0.5); font-size: 0.82rem; }
+.fetchrow:last-child { border-bottom: 0; }
+.fetchrow .ic { font-weight: 700; text-align: center; }
+.fetchrow.st-saved .ic { color: #86efac; } .fetchrow.st-current .ic { color: #94a3b8; } .fetchrow.st-review .ic { color: #fcd34d; }
+.fetchrow.st-manual .ic, .fetchrow.st-error .ic { color: #fca5a5; }
+.fetchrow .fn { color: #f1f5f9; }
+@media (max-width: 720px) { .fetchrow { grid-template-columns: 18px 1fr; } .fetchrow .small, .fetchrow .btn { grid-column: 2; } }
 .need { border: 1px dashed #475569; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
 .needrow { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 5px 0; font-size: 0.85rem; color: #e2e8f0; }
 .ovl { border-top: 1px solid #334155; padding: 14px 0; }

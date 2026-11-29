@@ -139,6 +139,7 @@ export function normFundName(name) {
     .toLowerCase()
     .replace(/&/g, ' and ')
     .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\b(small|mid|large|flexi|multi)\s+cap\b/g, '$1cap') // "Small Cap" = "Smallcap"
     .split(' ')
     .filter((w) => w && !['fund', 'the', 'scheme', 'plan', 'mf'].includes(w))
     .join(' ');
@@ -162,6 +163,15 @@ export function matchTer(schemeName, terRows, { min = 0.8 } = {}) {
     if (!best || score > best.score) best = { row, score };
   }
   return best && best.score >= min ? best : null;
+}
+
+// How alike two fund names are, 0–1 (shared words, Dice), after normFundName.
+export function nameScore(a, b) {
+  const x = normFundName(a), y = normFundName(b);
+  if (!x || !y) return 0;
+  if (x === y) return 1;
+  const wa = x.split(' '), wb = new Set(y.split(' '));
+  return (2 * wa.filter((w) => wb.has(w)).length) / (wa.length + wb.size);
 }
 
 // What a TER costs over time: the value of `amount` after `years` at a gross
@@ -207,10 +217,31 @@ export function detectHoldingsTable(rows) {
   return null;
 }
 
+// A portfolio month from free text: "31-Oct-26", "October_31_2026",
+// "as on 31st October 2026", "31.10.2026" -> "2026-10", or ''.
+export function monthFromText(text) {
+  const t = ` ${String(text || '').replace(/[_]+/g, ' ')} `;
+  const mon = (w) => MONTHS.indexOf(String(w).slice(0, 3).toLowerCase()) + 1;
+  const yr = (y) => (String(y).length === 2 ? 2000 + Number(y) : Number(y));
+  let m = /(\d{1,2})(?:st|nd|rd|th)?[\s./-]+([A-Za-z]{3,9})[\s.,/-]+(\d{4}|\d{2})(?!\d)/.exec(t);
+  if (m && mon(m[2]) > 0) return `${yr(m[3])}-${String(mon(m[2])).padStart(2, '0')}`;
+  m = /([A-Za-z]{3,9})[\s.-]+(\d{1,2})(?:st|nd|rd|th)?,?[\s.-]+(\d{4})/.exec(t);
+  if (m && mon(m[1]) > 0) return `${m[3]}-${String(mon(m[1])).padStart(2, '0')}`;
+  m = /\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b/.exec(t);
+  if (m && +m[2] >= 1 && +m[2] <= 12) return `${m[3]}-${String(+m[2]).padStart(2, '0')}`;
+  return '';
+}
+
 // "As on 31-Oct-2026", "as of October 31, 2026", "31.10.2026" … in the rows
 // above the header -> "2026-10" (the portfolio month), or ''.
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 export function detectPortfolioMonth(rows, upto = 15) {
+  // "PORTFOLIO STATEMENT AS ON :" followed by an Excel date number (days since 1899-12-30).
+  for (const row of rows.slice(0, upto)) {
+    const i = row.findIndex((c) => /\bas\s+(on|of)\b/i.test(String(c ?? '')));
+    const serial = i < 0 ? undefined : row.slice(i + 1).find((c) => typeof c === 'number' && c > 36000 && c < 73000);
+    if (serial !== undefined) { const d = new Date(Date.UTC(1899, 11, 30) + serial * DAY_MS); return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`; }
+  }
   const text = rows.slice(0, upto).flat().map((c) => String(c ?? '')).join(' ');
   let m = /(\d{1,2})[\s./-]*([A-Za-z]{3,9})[\s.,/-]*(\d{4})/.exec(text);
   if (m && MONTHS.includes(m[2].slice(0, 3).toLowerCase())) return `${m[3]}-${String(MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()) + 1).padStart(2, '0')}`;
@@ -227,6 +258,58 @@ const toPct = (v) => {
   return Number.isFinite(n) ? n : NaN;
 };
 
+// Scheme names a workbook gives each sheet: text in the rows above its holdings
+// table, plus — for workbooks that name sheets by code ("GF", "SMEEF") — the
+// other cells of any index-sheet row that mentions the sheet's name.
+// sheets: [{ name, rows }] -> array (same order) of title strings.
+export function sheetTitles(sheets) {
+  const titles = sheets.map((s) => {
+    const t = detectHoldingsTable(s.rows);
+    return t ? s.rows.slice(0, t.headerRow).flat().map((c) => String(c ?? '').trim()).filter((c) => /[a-z]{3}/i.test(c) && c.length > 5) : [];
+  });
+  const byName = new Map(sheets.map((s, i) => [s.name.trim().toLowerCase(), i]));
+  sheets.forEach((s) => {
+    if (detectHoldingsTable(s.rows)) return;
+    for (const row of s.rows) {
+      const cells = row.map((c) => String(c ?? '').trim());
+      for (const c of cells) {
+        const i = byName.get(c.toLowerCase());
+        if (i === undefined) continue;
+        titles[i].push(...cells.filter((x) => x !== c && /[a-z]{3}/i.test(x) && x.length > 8));
+      }
+    }
+  });
+  return titles;
+}
+
+// Which sheet holds a scheme: the best name match between the scheme and a
+// sheet's titles (descriptions in parentheses ignored). { index, score, margin }
+// — margin is the lead over the next-best sheet, so a near-tie can be flagged.
+export function matchSheet(sheets, schemeName) {
+  const key = normFundName(schemeName);
+  const words = new Set(key.split(' '));
+  const titles = sheetTitles(sheets);
+  // A title "X (Erstwhile known as Y)" names both X and Y; other parentheses are descriptions.
+  const names = (t) => [t.replace(/\([^)]*\)/g, ' '), ...[...t.matchAll(/\((?:erstwhile|previously|formerly)(?:\s+known)?(?:\s+as)?\s*([^)]*)\)/gi)].map((m) => m[1])];
+  const scores = titles.map((ts) => Math.max(0, ...ts.flatMap(names).map((t) => {
+    const k = normFundName(t);
+    if (!k) return 0;
+    if (k === key) return 1;
+    const w = k.split(' ');
+    return (2 * w.filter((x) => words.has(x)).length) / (w.length + words.size);
+  })));
+  let index = -1;
+  scores.forEach((sc, i) => { if (index < 0 || sc > scores[index]) index = i; });
+  const runnerUp = Math.max(0, ...scores.filter((_, i) => i !== index));
+  return { index, score: index < 0 ? 0 : scores[index], margin: index < 0 ? 0 : scores[index] - runnerUp };
+}
+
+// Safe to save without asking: an exact name match, or a strong one well ahead
+// of the next-best sheet, with a plausible equity portfolio.
+export function confidentMatch(m, extract) {
+  return (m.score === 1 || (m.score >= 0.9 && m.margin >= 0.2)) && extract.holdings.length >= 5 && extract.equityPct > 0 && extract.equityPct <= 101;
+}
+
 // Rows under the header -> equity holdings [{ isin, name, industry, pct }]
 // (pct = % of NAV). The same ISIN listed twice is summed. Files that give
 // weights as fractions (0.0523) rather than percentages are scaled up.
@@ -238,7 +321,8 @@ export function extractHoldings(rows, { headerRow, cols }) {
     const row = rows[r] || [];
     const isin = String(row[cols.isin] ?? '').trim().toUpperCase();
     const pct = toPct(row[cols.pct]);
-    if (!/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(isin) || !Number.isFinite(pct) || pct <= 0) continue;
+    // Over 100% isn't a weight (e.g. a written-off-securities table further down reusing the column).
+    if (!/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(isin) || !Number.isFinite(pct) || pct <= 0 || pct > 100) continue;
     all.push({ isin, name: cols.name >= 0 ? String(row[cols.name] ?? '').replace(/\s+/g, ' ').trim() : '', industry: cols.industry >= 0 ? String(row[cols.industry] ?? '').replace(/\s+/g, ' ').trim() : '', pct });
   }
   const total = all.reduce((a, h) => a + h.pct, 0);
@@ -255,7 +339,7 @@ export function extractHoldings(rows, { headerRow, cols }) {
   return { holdings, equityPct: +holdings.reduce((a, h) => a + h.pct, 0).toFixed(2), skipped };
 }
 
-export const HOLDINGS_LIMITS = { rows: 600, nameLength: 120, industryLength: 80, perUser: 80 };
+export const HOLDINGS_LIMITS = { rows: 1200, nameLength: 120, industryLength: 80, perUser: 80 };
 
 // What the API stores for one fund's holdings. Throws with a user-facing message.
 export function validateHoldings(input) {

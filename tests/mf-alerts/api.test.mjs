@@ -230,3 +230,13 @@ test('NAV history is proxied for signed-in users only, trimmed to what the page 
   assert.deepEqual(r.body.data, [{ date: '30-10-2026', nav: '93' }, { date: '01-06-2026', nav: '100' }]);
   assert.equal((await h.call('GET', 'nav/abc', undefined, { cookie: me })).status, 404);
 });
+
+test('AMC routes: signed in only; unsupported houses explained; foreign file URLs refused', async () => {
+  const h = harness();
+  assert.equal((await h.call('GET', 'amc/latest?house=PPFAS%20Mutual%20Fund')).status, 401);
+  const me = await h.signIn(MASTER);
+  const hdfc = await h.call('GET', 'amc/latest?house=HDFC%20Mutual%20Fund', undefined, { cookie: me });
+  assert.match(hdfc.body.unsupported, /blocks automated downloads/);
+  assert.equal((await h.call('GET', 'amc/file?amc=ppfas&url=' + encodeURIComponent('https://evil.example/x.xls'), undefined, { cookie: me })).status, 400);
+  assert.equal((await h.call('GET', 'amc/file?amc=nope&url=x', undefined, { cookie: me })).status, 400);
+});

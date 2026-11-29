@@ -13,9 +13,12 @@
 //           GET holdings?codes=1,2  POST/DELETE holdings/:code   uploaded fund holdings
 //           GET nav/:code                        a scheme's NAV history (mfapi's full-history
 //                                                endpoint sends no CORS header), edge-cached
+//           GET amc/latest?house=…               latest portfolio file(s) for a fund house
+//           GET amc/file?amc=id&url=…            one of those files (AMC's own hosts only)
 // Master:   GET access, POST access/grant | access/revoke | access/dismiss {email}
 import { LIMITS, fetchSchemeHistory, readJson, runChecks, validatePortfolio } from './core.js';
 import { HOLDINGS_LIMITS, validateAnalyzerSettings, validateHoldings } from './analyzer.js';
+import { AMCS, adapterFor, downloadFile, unsupportedReason } from './amc.js';
 import {
   dismissRequest, endSession, getAccess, grantAccess, isAdmin, requestAccess, requestCode, revokeAccess,
   sessionCookie, sessionUser, verifyCode,
@@ -23,6 +26,21 @@ import {
 
 const TEST_EMAIL_COOLDOWN_S = 600;
 const NAV_CACHE_S = 6 * 3600; // NAVs change once a day
+const AMC_LIST_CACHE_S = 6 * 3600, AMC_FILE_CACHE_S = 12 * 3600;
+
+// Cloudflare's edge cache (not KV: no write limits); absent in tests.
+async function edgeCached(key, ttl, waitUntil, make) {
+  const cache = typeof caches !== 'undefined' ? caches.default : null;
+  const req = new Request(`https://edge-cache.internal/${key}`);
+  const hit = cache && await cache.match(req);
+  if (hit) return hit;
+  const res = await make();
+  if (cache && res.ok) {
+    const put = cache.put(req, new Response(res.clone().body, { headers: { ...Object.fromEntries(res.headers), 'cache-control': `public, max-age=${ttl}` } }));
+    if (waitUntil) waitUntil(put); else await put;
+  }
+  return res;
+}
 
 function json(body, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers } });
@@ -118,17 +136,42 @@ export async function handle({ request, env, params, waitUntil }, { mailer, fetc
     if (resource === 'nav' && method === 'GET' && sub && /^\d{3,7}$/.test(sub)) {
       // Cloudflare's edge cache (not KV: no write limits); absent in tests.
       const cache = typeof caches !== 'undefined' ? caches.default : null;
-      const cacheKey = new Request(`https://nav-cache.internal/${sub}`);
+      const cacheKey = new Request(`https://nav-cache.internal/v2/${sub}`);
       const hit = cache && await cache.match(cacheKey);
       if (hit) return new Response(hit.body, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
       let body;
       try { body = await fetchSchemeHistory(sub, fetchImpl); } catch (err) { return json({ error: `NAV source: ${err.message}` }, 502); }
-      const slim = JSON.stringify({ meta: { scheme_name: body.meta && body.meta.scheme_name, scheme_category: body.meta && body.meta.scheme_category }, data: body.data.map((p) => ({ date: p.date, nav: p.nav })) });
+      const slim = JSON.stringify({ meta: { scheme_name: body.meta && body.meta.scheme_name, scheme_category: body.meta && body.meta.scheme_category, fund_house: body.meta && body.meta.fund_house }, data: body.data.map((p) => ({ date: p.date, nav: p.nav })) });
       if (cache) {
         const put = cache.put(cacheKey, new Response(slim, { headers: { 'content-type': 'application/json', 'cache-control': `public, max-age=${NAV_CACHE_S}` } }));
         if (waitUntil) waitUntil(put); else await put;
       }
       return new Response(slim, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    }
+    if (resource === 'amc' && method === 'GET') {
+      const q = new URL(request.url).searchParams;
+      const noStore = (res) => new Response(res.body, { status: res.status, headers: { 'content-type': res.headers.get('content-type'), 'cache-control': 'no-store' } });
+      if (sub === 'latest') {
+        const amc = adapterFor(q.get('house'));
+        if (!amc) return json({ unsupported: unsupportedReason(q.get('house')) });
+        const res = await edgeCached(`amc-latest/${amc.id}`, AMC_LIST_CACHE_S, waitUntil, async () => {
+          try {
+            const files = await amc.latest(fetchImpl);
+            return json({ amc: amc.id, name: amc.name, files }, files.length ? 200 : 502);
+          } catch (err) { return json({ error: `${amc.name}: ${err.message}` }, 502); }
+        });
+        return noStore(res);
+      }
+      if (sub === 'file') {
+        const amc = AMCS.find((a) => a.id === q.get('amc'));
+        if (!amc) return json({ error: 'Unknown fund house.' }, 400);
+        const url = q.get('url') || '';
+        const res = await edgeCached(`amc-file/${amc.id}/${encodeURIComponent(url)}`, AMC_FILE_CACHE_S, waitUntil, async () => {
+          try { return new Response(await downloadFile(amc, url, fetchImpl), { headers: { 'content-type': 'application/octet-stream' } }); }
+          catch (err) { return json({ error: err.message }, err.status || 502); }
+        });
+        return noStore(res);
+      }
     }
     // ---------- analyzer (per user: settings, and one key per uploaded fund) ----------
     if (resource === 'analyzer' || resource === 'holdings') {

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   navSeries, rollingReturns, rollingStats, blendRolling, parseCsv, parseTerCsv, normFundName, matchTer, expenseDrag,
   isEquityIsin, detectHoldingsTable, detectPortfolioMonth, extractHoldings, validateHoldings, equityWeights, sectorWeights,
-  combineWeights, overlap, validateAnalyzerSettings, splitFundName,
+  combineWeights, overlap, validateAnalyzerSettings, splitFundName, nameScore, matchSheet, confidentMatch, sheetTitles,
 } from '../../mf-alerts/analyzer.js';
 
 const DAY = 86400000;
@@ -89,7 +89,8 @@ test('TER is matched by fund name, ignoring plan, "(erstwhile …)", case and pu
   // Never across fund houses, and nothing when it isn't close.
   assert.equal(m('Kotak Flexicap Fund - Direct Plan - Growth'), null);
   assert.equal(m('HDFC Mid Cap Fund - Direct Plan - Growth'), null);
-  assert.equal(normFundName('IDBI FLEXI CAP FUND Growth Direct'), 'idbi flexi cap');
+  assert.equal(normFundName('IDBI FLEXI CAP FUND Growth Direct'), 'idbi flexicap');
+  assert.equal(normFundName('SBI Smallcap Fund'), normFundName('SBI SMALL CAP FUND - Direct Plan - Growth')); // spellings vary
 });
 
 test('expense drag', () => {
@@ -190,4 +191,33 @@ test('short fund names', () => {
   assert.deepEqual(splitFundName('SBI SMALL CAP FUND - Direct Plan - Growth'), { main: 'SBI Small Cap Fund', plan: 'Direct · Growth' });
   assert.deepEqual(splitFundName('IDBI FLEXI CAP FUND Growth Direct'), { main: 'IDBI Flexi Cap Fund', plan: 'Direct · Growth' });
   assert.deepEqual(splitFundName('Tata Contra Fund -Direct Plan Growth'), { main: 'Tata Contra Fund', plan: 'Direct · Growth' });
+});
+
+test('name similarity and picking a sheet, including code-named sheets listed on an index sheet', () => {
+  assert.equal(nameScore('Mirae Asset Large Cap Fund', 'Mirae Asset Large Cap Fund - Direct Plan - Growth'), 1);
+  assert.ok(nameScore('Mirae Asset Large Cap Fund', 'Mirae Asset Large & Midcap Fund - Direct Plan - Growth') < 0.9);
+  const table = (title) => [[title], ['Name of the Instrument', 'ISIN', 'Industry', '% to NAV'], ...['INE040A01034', 'INE002A01018', 'INE009A01021', 'INE467B01029', 'INE154A01025'].map((i) => ['x', i, 'Banks', 2])];
+  const sheets = [
+    { name: 'Index', rows: [['Code', 'Sheet', 'Scheme Name'], ['346', 'SSCF', 'SBI Smallcap Fund'], ['018', 'SLTEF', 'SBI ELSS Tax Saver Fund (Erstwhile known as SBI Long Term Equity Fund)']] },
+    { name: 'SSCF', rows: table('SBI Mutual Fund') },
+    { name: 'SLTEF', rows: table('SBI Mutual Fund') },
+    { name: 'SLDF', rows: table('SBI Long Duration Fund (An open ended debt scheme)') },
+  ];
+  assert.deepEqual(sheetTitles(sheets)[1], ['SBI Mutual Fund', 'SBI Smallcap Fund']);
+  const small = matchSheet(sheets, 'SBI SMALL CAP FUND - Direct Plan - Growth');
+  assert.equal(sheets[small.index].name, 'SSCF');
+  assert.equal(small.score, 1);
+  assert.equal(sheets[matchSheet(sheets, 'SBI Long Term Equity Fund - Direct Plan - Growth').index].name, 'SLTEF'); // former name
+  const extract = { holdings: Array(5).fill({}), equityPct: 10 };
+  assert.ok(confidentMatch({ score: 1, margin: 0 }, extract));
+  assert.ok(confidentMatch({ score: 0.92, margin: 0.3 }, extract));
+  assert.ok(!confidentMatch({ score: 0.92, margin: 0.1 }, extract));
+  assert.ok(!confidentMatch({ score: 0.86, margin: 0.5 }, extract));
+  assert.ok(!confidentMatch({ score: 1, margin: 1 }, { holdings: [], equityPct: 0 }));
+});
+
+test('weights over 100% (another table reusing the column) are ignored', () => {
+  const rows = [['Name', 'ISIN', 'Industry', '% to Net Assets'], ['A', 'INE040A01034', 'Banks', 0.5], ['B', 'INE002A01018', 'Oil', 0.4], ['Written off', 'INE975G08140', '', 372.15]];
+  const x = extractHoldings(rows, detectHoldingsTable(rows));
+  assert.deepEqual(x.holdings.map((h) => h.pct), [50, 40]);
 });
