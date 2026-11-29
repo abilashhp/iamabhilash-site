@@ -72,10 +72,14 @@ export async function handle({ request, env, params, waitUntil }, { mailer, fetc
   try {
     // ---------- public ----------
     if (resource === 'auth' && sub === 'code' && method === 'POST') {
-      const r = await requestCode(env, (await body(request)).email, mailer);
+      const r = await requestCode(env, (await body(request)).email, mailer, request.headers.get('cf-connecting-ip') || '');
       if (r.status === 'no-access') return json({ error: 'This email doesn\'t have access yet. You can request it below.', noAccess: true }, 403);
       if (r.status === 'wait') return json({ error: `Please wait ${r.seconds}s before asking for another code.` }, 429);
-      if (r.status === 'mail-failed') return json({ error: `Couldn't send the code: ${r.error}` }, 502);
+      if (r.status === 'mail-failed') {
+        // The SMTP reply can name the sending account; keep it in the logs, not the response.
+        console.error('sign-in code email failed:', r.error);
+        return json({ error: 'Couldn\'t send the code right now — try again in a few minutes.' }, 502);
+      }
       return json({ sent: true });
     }
     if (resource === 'auth' && sub === 'verify' && method === 'POST') {
@@ -133,7 +137,10 @@ export async function handle({ request, env, params, waitUntil }, { mailer, fetc
     }
     if (resource === 'status' && method === 'GET') {
       const { results } = await runChecks(env, { dryRun: true, owner: user, fetchImpl, trigger: 'status' });
-      return json({ results, lastRun: await readJson(env.MF_KV, 'lastRun', null) });
+      // lastRun covers everyone's portfolios (its errors name owners and recipients), so
+      // other users only see when the scheduled check ran.
+      const lastRun = await readJson(env.MF_KV, 'lastRun', null);
+      return json({ results, lastRun: lastRun && !isAdmin(env, user) ? { at: lastRun.at, trigger: lastRun.trigger } : lastRun });
     }
     if (resource === 'run' && method === 'POST') {
       return json(await runChecks(env, { owner: user, mailer, fetchImpl, trigger: 'manual' }));
@@ -280,7 +287,7 @@ export async function handle({ request, env, params, waitUntil }, { mailer, fetc
       if (await env.MF_KV.get(key)) return json({ error: 'A test email was sent in the last 10 minutes — check your inbox (and spam).' }, 429);
       const text = `This is a test from MF Alerts for "${p.name}". Real alerts arrive when a fund falls ${p.thresholdPct}% below its 52-week high, and again at each further ${p.thresholdPct}% step${p.reboundAlerts ? `; after a fall alert, also as it climbs each ${p.thresholdPct}% off its low` : ''}.`;
       const r = await mailer({ to: [user], subject: `Test: MF Alerts for "${p.name}"`, text, html: `<p>${text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)}</p>` })
-        .catch((err) => ({ error: `Couldn't send: ${err.message}` }));
+        .catch((err) => { console.error('test email failed:', err.message); return { error: 'Couldn\'t send the test email right now — try again in a few minutes.' }; });
       if (r.skipped || r.error) return json({ error: r.skipped || r.error }, r.skipped ? 503 : 502);
       await env.MF_KV.put(key, '1', { expirationTtl: TEST_EMAIL_COOLDOWN_S });
       return json({ ...r, to: [user] });
@@ -303,6 +310,10 @@ export async function handle({ request, env, params, waitUntil }, { mailer, fetc
     }
     return json({ error: 'Not found.' }, 404);
   } catch (err) {
-    return json({ error: err.message }, err.status || 400);
+    // Validation errors are plain Errors with messages written for the user; anything
+    // else (TypeError, a KV failure…) is a bug or an outage, so log it and stay generic.
+    if (err instanceof HttpError || err.constructor === Error) return json({ error: err.message }, err.status || 400);
+    console.error('mf api error:', err);
+    return json({ error: 'Something went wrong on our side — try again.' }, 500);
   }
 }

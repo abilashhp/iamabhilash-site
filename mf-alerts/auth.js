@@ -3,7 +3,7 @@
 //
 // MASTER_EMAIL (setting) is always allowed and is the only admin. KV keys:
 //   access            { users: { [email]: { grantedAt, grantedBy } }, requests: { [email]: { at, note } } }
-//   otp:<email>       { hash, attempts }                 TTL 10 min
+//   otp:<email>       { hash, attempts, expiresAt }      TTL 10 min (wrong guesses don't extend it)
 //   session:<sha256>  { email, createdAt }               TTL 30 days (the cookie holds the raw token)
 //   rl:<name>         { count, first, last }             rate-limit counters
 
@@ -11,6 +11,11 @@ export const CODE_TTL_S = 600;
 export const SESSION_TTL_S = 30 * 86400;
 export const COOKIE = 'mf_session';
 const MAX_CODE_ATTEMPTS = 5;
+// Sign-in emails: per address (below), per client IP (also slows probing which emails have
+// access), and site-wide so a few known addresses can't exhaust the Gmail sending quota.
+const CODE_LIMIT_PER_EMAIL = { max: 5, windowS: 3600, minGapS: 60 };
+const CODE_LIMIT_PER_IP = { max: 20, windowS: 3600 };
+const CODE_LIMIT_SITE = { max: 30, windowS: 3600 };
 const EMAIL_RE = /^[^\s@<>"',;:\\]+@[^\s@<>"',;:\\]+\.[A-Za-z]{2,}$/;
 
 export const normEmail = (e) => String(e || '').trim().toLowerCase();
@@ -57,14 +62,23 @@ export async function rateLimit(kv, name, { max, windowS, minGapS = 0 }, now = D
 const signInUrl = (env) => `${env.SITE_URL || 'https://www.iamabhilash.in'}/tools/mf-alerts`;
 
 // → { status: 'sent' } | { status: 'no-access' } | { status: 'wait', seconds } | { status: 'mail-failed', error }
-export async function requestCode(env, rawEmail, mailer) {
+// `ip` is the client address (CF-Connecting-IP); omitted in tests.
+export async function requestCode(env, rawEmail, mailer, ip = '') {
   const email = normEmail(rawEmail);
   if (!isEmail(email)) throw new Error('Enter a valid email address.');
+  const clientIp = String(ip).replace(/[^0-9a-fA-F:.]/g, '').slice(0, 45);
+  if (clientIp) {
+    const wait = await rateLimit(env.MF_KV, `code-ip:${clientIp}`, CODE_LIMIT_PER_IP);
+    if (wait) return { status: 'wait', seconds: wait };
+  }
   if (!hasAccess(env, await getAccess(env.MF_KV), email)) return { status: 'no-access' };
-  const wait = await rateLimit(env.MF_KV, `code:${email}`, { max: 5, windowS: 3600, minGapS: 60 });
-  if (wait) return { status: 'wait', seconds: wait };
+  for (const [name, limit] of [[`code:${email}`, CODE_LIMIT_PER_EMAIL], ['code-site', CODE_LIMIT_SITE]]) {
+    const wait = await rateLimit(env.MF_KV, name, limit);
+    if (wait) return { status: 'wait', seconds: wait };
+  }
   const code = randomCode();
-  await env.MF_KV.put(`otp:${email}`, JSON.stringify({ hash: await sha256Hex(`${email}:${code}`), attempts: 0 }), { expirationTtl: CODE_TTL_S });
+  const rec = { hash: await sha256Hex(`${email}:${code}`), attempts: 0, expiresAt: Date.now() + CODE_TTL_S * 1000 };
+  await env.MF_KV.put(`otp:${email}`, JSON.stringify(rec), { expirationTtl: CODE_TTL_S });
   const text = `Your MF Alerts sign-in code is ${code}.\n\nIt expires in 10 minutes. If you didn't try to sign in at ${signInUrl(env)}, ignore this email.`;
   const r = await mailer({ to: [email], subject: `${code} is your MF Alerts sign-in code`, text, html: `<p>Your MF Alerts sign-in code is</p><p style="font-size:28px;font-weight:700;letter-spacing:4px;">${code}</p><p style="color:#6b7280;">It expires in 10 minutes. If you didn't try to sign in, ignore this email.</p>` })
     .catch((err) => ({ error: err.message }));
@@ -78,11 +92,19 @@ export async function verifyCode(env, rawEmail, rawCode) {
   const code = String(rawCode || '').replace(/\s+/g, '');
   const key = `otp:${email}`;
   const rec = await env.MF_KV.get(key, 'json');
-  if (!rec) throw new Error('That code has expired or was never sent — request a new one.');
+  const now = Date.now();
+  // KV may keep a key up to a minute past its TTL, so the deadline is checked here too.
+  // (Records written before expiresAt existed get a fresh deadline.)
+  if (rec && !rec.expiresAt) rec.expiresAt = now + CODE_TTL_S * 1000;
+  if (!rec || now >= rec.expiresAt) {
+    if (rec) await env.MF_KV.delete(key);
+    throw new Error('That code has expired or was never sent — request a new one.');
+  }
   if (rec.attempts >= MAX_CODE_ATTEMPTS) { await env.MF_KV.delete(key); throw new Error('Too many wrong codes — request a new one.'); }
   if (!/^\d{6}$/.test(code) || (await sha256Hex(`${email}:${code}`)) !== rec.hash) {
     rec.attempts++;
-    await env.MF_KV.put(key, JSON.stringify(rec), { expirationTtl: CODE_TTL_S });
+    // Keep the original deadline: re-putting with a fresh TTL would let each wrong guess extend the code's life.
+    await env.MF_KV.put(key, JSON.stringify(rec), { expirationTtl: Math.max(60, Math.ceil((rec.expiresAt - now) / 1000)) });
     throw new Error(`Wrong code (${MAX_CODE_ATTEMPTS - rec.attempts} tries left).`);
   }
   if (!hasAccess(env, await getAccess(env.MF_KV), email)) { await env.MF_KV.delete(key); throw new Error('This email no longer has access.'); }

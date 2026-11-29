@@ -19,10 +19,11 @@ const navFetch = async (url) => {
 function harness() {
   const env = { MF_KV: fakeKv(), MASTER_EMAIL: MASTER, SITE_URL: SITE };
   const { mailer, sent } = fakeMailer();
-  async function call(method, path, body, { cookie, origin } = {}) {
+  async function call(method, path, body, { cookie, origin, ip } = {}) {
     const headers = { 'content-type': 'application/json' };
     if (cookie) headers.cookie = cookie;
     if (origin) headers.origin = origin;
+    if (ip) headers['cf-connecting-ip'] = ip;
     const request = new Request(`${SITE}/api/mf/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     const res = await handle({ request, env, params: { route: path.split('?')[0].split('/') } }, { mailer, fetchImpl: navFetch });
     const setCookie = res.headers.get('set-cookie');
@@ -185,7 +186,9 @@ test('a code that cannot be emailed says so instead of pretending', async () => 
   const request = new Request(`${SITE}/api/mf/auth/code`, { method: 'POST', body: JSON.stringify({ email: MASTER }) });
   const res = await handle({ request, env, params: { route: ['auth', 'code'] } }, { mailer: async () => { throw new Error('mail server rejected login (check GMAIL_USER / GMAIL_APP_PASSWORD): 535'); } });
   assert.equal(res.status, 502);
-  assert.match((await res.json()).error, /Couldn't send the code: mail server rejected login/);
+  const { error } = await res.json();
+  assert.match(error, /Couldn't send the code right now/);
+  assert.doesNotMatch(error, /GMAIL|535|rejected/); // the SMTP reply stays in the logs
 });
 
 // ---------- Analyzer ----------
@@ -252,4 +255,66 @@ test('dashboard and scorecard documents are per user and validated', async () =>
   assert.equal((await h.call('GET', 'scorecard', undefined, { cookie: me })).body.years, 3);
   assert.equal((await h.call('POST', 'scorecard', { anchors: [{ schemeCode: '122639' }], years: 1 }, { cookie: me })).body.years, 1);
   assert.equal((await h.call('GET', 'dashboard')).status, 401);
+});
+
+test('sign-in emails are capped per client IP and site-wide', async () => {
+  const h = harness();
+  const cookie = await h.signIn(MASTER);
+  for (let i = 0; i < 4; i++) assert.equal((await h.call('POST', 'access/grant', { email: `u${i}@example.com` }, { cookie })).status, 200);
+  // Per IP: probing unknown addresses counts too, so it also slows access-list enumeration.
+  for (let i = 0; i < 20; i++) assert.equal((await h.call('POST', 'auth/code', { email: `nobody${i}@example.com` }, { ip: '203.0.113.9' })).status, 403);
+  assert.equal((await h.call('POST', 'auth/code', { email: 'u0@example.com' }, { ip: '203.0.113.9' })).status, 429);
+  assert.equal((await h.call('POST', 'auth/code', { email: 'u0@example.com' }, { ip: '198.51.100.1' })).status, 200);
+  // Site-wide: only codes actually sent count, so strangers can't use up the budget.
+  const kv = h.env.MF_KV;
+  kv.store.set('rl:code-site', JSON.stringify({ count: 30, first: Date.now(), last: 0 }));
+  const capped = await h.call('POST', 'auth/code', { email: 'u1@example.com' }, { ip: '198.51.100.2' });
+  assert.equal(capped.status, 429);
+  assert.match(capped.body.error, /wait \d+s/);
+});
+
+test('a sign-in code expires on time, and wrong guesses do not extend it', async () => {
+  const h = harness();
+  assert.equal((await h.call('POST', 'auth/code', { email: MASTER })).status, 200);
+  const key = `otp:${MASTER}`;
+  const rec = JSON.parse(h.env.MF_KV.store.get(key));
+  assert.ok(rec.expiresAt > Date.now() && rec.expiresAt <= Date.now() + 600_000);
+  const code = h.lastCode(MASTER);
+  await h.call('POST', 'auth/verify', { email: MASTER, code: code === '123456' ? '654321' : '123456' });
+  assert.equal(JSON.parse(h.env.MF_KV.store.get(key)).expiresAt, rec.expiresAt);
+  // Past the deadline the right code is refused even if KV still holds the key.
+  h.env.MF_KV.store.set(key, JSON.stringify({ ...rec, expiresAt: Date.now() - 1 }));
+  const late = await h.call('POST', 'auth/verify', { email: MASTER, code });
+  assert.equal(late.status, 401);
+  assert.match(late.body.error, /expired/);
+  assert.equal(h.env.MF_KV.store.get(key), undefined);
+});
+
+test('only the master sees the details of the last scheduled run', async () => {
+  const h = harness();
+  const master = await h.signIn(MASTER);
+  assert.equal((await h.call('POST', 'access/grant', { email: 'friend@example.com' }, { cookie: master })).status, 200);
+  const friend = await h.signIn('friend@example.com');
+  const lastRun = { at: '2026-11-30T03:30:00.000Z', trigger: 'scheduled', portfolios: 3, alertsSent: 2, errors: ['Theirs: other@example.com no longer has access — email not sent'] };
+  h.env.MF_KV.store.set('lastRun', JSON.stringify(lastRun));
+  assert.deepEqual((await h.call('GET', 'status', undefined, { cookie: friend })).body.lastRun, { at: lastRun.at, trigger: lastRun.trigger });
+  assert.deepEqual((await h.call('GET', 'status', undefined, { cookie: master })).body.lastRun, lastRun);
+});
+
+test('unexpected errors are logged, not echoed', async () => {
+  const h = harness();
+  const cookie = await h.signIn(MASTER);
+  const logged = [];
+  const orig = console.error;
+  console.error = (...a) => logged.push(a);
+  try {
+    // A JSON null body makes the handler dereference null: a TypeError, i.e. a bug, not bad input.
+    const r = await h.call('POST', 'amfi/match', null, { cookie });
+    assert.equal(r.status, 500);
+    assert.match(r.body.error, /Something went wrong/);
+    assert.doesNotMatch(r.body.error, /null|property/);
+    assert.equal(logged.length, 1);
+  } finally { console.error = orig; }
+  // Validation messages still reach the user.
+  assert.equal((await h.call('POST', 'auth/code', { email: 'not-an-email' })).body.error, 'Enter a valid email address.');
 });

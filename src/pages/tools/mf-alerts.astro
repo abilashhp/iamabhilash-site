@@ -325,7 +325,8 @@ import MfNav from '../../components/MfNav.astro';
             </section>`).join('') || '<p class="hint">No portfolios yet — add one with “+ New portfolio”.</p>';
         for (const p of portfolios) renderBody(p);
         $('lastRun').textContent = lastRun
-            ? `Last check (${lastRun.trigger}): ${new Date(lastRun.at).toLocaleString()} · ${lastRun.alertsSent} alert(s) emailed${lastRun.errors.length ? ' · problems: ' + lastRun.errors.join('; ') : ''}`
+            // Only the master gets alertsSent/errors (they cover everyone's portfolios).
+            ? `Last check (${lastRun.trigger}): ${new Date(lastRun.at).toLocaleString()}${lastRun.alertsSent != null ? ` · ${lastRun.alertsSent} alert(s) emailed` : ''}${lastRun.errors && lastRun.errors.length ? ' · problems: ' + lastRun.errors.join('; ') : ''}`
             : 'No scheduled check has run yet.';
     }
     // Everything inside a portfolio card that depends on its filters (the controls themselves stay, so typing isn't interrupted).

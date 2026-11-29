@@ -46,7 +46,9 @@ import Layout from '../../layouts/Layout.astro';
 
 </Layout>
 
-<style>
+<!-- Global (this page's CSS only loads here): most of the UI is built by the script below,
+     and Astro's scoped styles only match elements present at build time. -->
+<style is:global>
 /* ── Nav ── */
 nav {
     display: flex; align-items: center; justify-content: space-between;
@@ -55,7 +57,7 @@ nav {
     border-bottom: 1px solid rgba(255,255,255,0.06);
     position: sticky; top: 0; z-index: 50;
 }
-.nav-back, .nav-home { font-size: 0.85rem; color: #52525b; transition: color 0.15s; }
+.nav-back, .nav-home { font-size: 0.85rem; color: #8291a7; transition: color 0.15s; }
 .nav-back:hover, .nav-home:hover { color: #e4e4e7; text-decoration: none; }
 
 /* ── Page ── */
@@ -66,11 +68,11 @@ h1 {
     background: linear-gradient(135deg, #60a5fa, #a78bfa);
     -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
 }
-.sub { color: #52525b; font-size: 0.85rem; }
+.sub { color: #8291a7; font-size: 0.85rem; }
 
 /* ── Tabs ── */
 .tab-bar { display: flex; background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 4px; gap: 2px; margin-bottom: 20px; }
-.tab { flex: 1; background: none; border: none; border-radius: 7px; color: #52525b; cursor: pointer; font-size: 0.825rem; font-weight: 600; padding: 9px 6px; transition: all 0.15s; font-family: inherit; }
+.tab { flex: 1; background: none; border: none; border-radius: 7px; color: #8291a7; cursor: pointer; font-size: 0.825rem; font-weight: 600; padding: 9px 6px; transition: all 0.15s; font-family: inherit; }
 .tab.active { background: #334155; color: #e4e4e7; }
 .tab:hover:not(.active) { color: #a1a1aa; }
 
@@ -85,7 +87,7 @@ h1 {
 }
 .btn-ghost-sm {
     background: #1e293b; border: 1px solid #334155; border-radius: 6px;
-    color: #64748b; cursor: pointer; font-size: 0.72rem; font-weight: 600;
+    color: #94a3b8; cursor: pointer; font-size: 0.72rem; font-weight: 600;
     padding: 5px 11px; transition: all 0.15s; font-family: inherit;
 }
 .btn-ghost-sm:hover { color: #e4e4e7; border-color: #475569; }
@@ -153,7 +155,7 @@ h1 {
 .status-host { font-size: 0.82rem; color: #94a3b8; font-family: monospace; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .copy-all-btn {
     background: #0f172a; border: 1px solid #334155; border-radius: 6px;
-    color: #64748b; cursor: pointer; font-size: 0.7rem; font-weight: 600;
+    color: #94a3b8; cursor: pointer; font-size: 0.7rem; font-weight: 600;
     padding: 5px 12px; transition: all 0.15s; font-family: inherit; margin-left: auto;
 }
 .copy-all-btn:hover { color: #e4e4e7; border-color: #475569; }
@@ -167,7 +169,7 @@ h1 {
     display: flex; align-items: center; justify-content: space-between;
     margin-bottom: 14px;
 }
-.sec-card-title { font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.09em; color: #64748b; }
+.sec-card-title { font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.09em; color: #94a3b8; }
 .sec-grade {
     font-size: 0.75rem; font-weight: 700; border-radius: 6px; padding: 3px 12px;
 }
@@ -189,8 +191,8 @@ h1 {
 .sec-item.missing  .sec-check { color: #f87171; }
 .sec-info { min-width: 0; }
 .sec-hdr-name { font-size: 0.72rem; font-weight: 700; color: #94a3b8; display: block; margin-bottom: 2px; font-family: monospace; }
-.sec-hdr-val  { font-size: 0.68rem; color: #52525b; display: block; word-break: break-all; line-height: 1.4; }
-.sec-hdr-miss { font-size: 0.68rem; color: #3f3f46; display: block; font-style: italic; }
+.sec-hdr-val  { font-size: 0.68rem; color: #8291a7; display: block; word-break: break-all; line-height: 1.4; }
+.sec-hdr-miss { font-size: 0.68rem; color: #8291a7; display: block; font-style: italic; }
 
 /* ── CORS error ── */
 .cors-block {
@@ -199,7 +201,7 @@ h1 {
 }
 .cors-block-icon  { font-size: 2rem; margin-bottom: 10px; }
 .cors-block-title { font-size: 1rem; font-weight: 700; color: #facc15; margin-bottom: 8px; }
-.cors-block-desc  { font-size: 0.82rem; color: #64748b; line-height: 1.6; margin-bottom: 20px; max-width: 480px; margin-left: auto; margin-right: auto; }
+.cors-block-desc  { font-size: 0.82rem; color: #94a3b8; line-height: 1.6; margin-bottom: 20px; max-width: 480px; margin-left: auto; margin-right: auto; }
 .cors-block-hint  { font-size: 0.72rem; color: #8291a7; margin-bottom: 8px; }
 .curl-row {
     display: flex; align-items: center; gap: 10px;
