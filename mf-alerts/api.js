@@ -16,12 +16,13 @@
 //           GET amc/latest?house=…               latest portfolio file(s) for a fund house
 //           GET amc/file?amc=id&url=…            one of those files (AMC's own hosts only)
 //           GET amfi/isin?isins=a,b              ISIN -> AMFI scheme code (from AMFI's NAVAll.txt)
+//           POST amfi/match {rows}               statement rows without ISINs -> scheme codes, by NAV on the row's date
 //           GET/POST dashboard, GET/POST scorecard   the SIP dashboard's positions; scorecard settings
 // Master:   GET access, POST access/grant | access/revoke | access/dismiss {email}
 import { LIMITS, fetchSchemeHistory, readJson, runChecks, validatePortfolio } from './core.js';
 import { HOLDINGS_LIMITS, validateAnalyzerSettings, validateHoldings } from './analyzer.js';
 import { AMCS, adapterFor, downloadFile, unsupportedReason } from './amc.js';
-import { parseNavAll, validateDashboard } from './portfolio-import.js';
+import { parseNavAll, validateDashboard, matchStatementRows } from './portfolio-import.js';
 import { validateScorecard } from './metrics.js';
 import {
   dismissRequest, endSession, getAccess, grantAccess, isAdmin, requestAccess, requestCode, revokeAccess,
@@ -188,6 +189,38 @@ export async function handle({ request, env, params, waitUntil }, { mailer, fetc
       if (!res.ok) return json({ error: (await res.json()).error }, 502);
       const map = parseNavAll(await res.text());
       return json(Object.fromEntries(isins.filter((i) => map.has(i)).map((i) => [i, map.get(i)])));
+    }
+    if (resource === 'amfi' && sub === 'match' && method === 'POST') {
+      const b = await body(request);
+      const rows = (Array.isArray(b.rows) ? b.rows : []).slice(0, 150).map((r) => ({
+        name: String(r && r.name || '').slice(0, 200), nav: Number(r.nav) > 0 ? Number(r.nav) : null,
+        navDate: /^\d{4}-\d{2}-\d{2}$/.test(String(r.navDate || '')) ? r.navDate : null, units: Number(r.units) || null, value: Number(r.value) || null,
+      }));
+      const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const amfiText = async (key, url) => {
+        const res = await edgeCached(key, 12 * 3600, waitUntil, async () => {
+          try {
+            const r = await fetchImpl(url, { signal: AbortSignal.timeout(45000) });
+            return r.ok ? new Response(await r.text(), { headers: { 'content-type': 'text/plain' } }) : json({ error: `AMFI answered HTTP ${r.status}` }, 502);
+          } catch (err) { return json({ error: `AMFI: ${err.message}` }, 502); }
+        });
+        if (!res.ok) throw new Error((await res.json()).error);
+        return res.text();
+      };
+      let navOnCalls = 0;
+      const matches = await matchStatementRows(rows, {
+        navAll: () => amfiText('amfi-navall', 'https://portal.amfiindia.com/spages/NAVAll.txt'),
+        history: (d) => { const [y, m, day] = d.split('-'); return amfiText(`amfi-nav/${d}`, `https://portal.amfiindia.com/DownloadNAVHistoryReport_Po.aspx?frmdt=${day}-${MON[Number(m) - 1]}-${y}`); },
+        // One scheme's NAV on a date, from its mfapi history (capped: a few per statement).
+        navOn: async (code, d) => {
+          if (++navOnCalls > 40) return null;
+          const h = await fetchSchemeHistory(code, fetchImpl, { attempts: 2 });
+          const [y, m, day] = d.split('-');
+          const p = h.data.find((x) => x.date === `${day}-${m}-${y}`);
+          return p ? Number(p.nav) : null;
+        },
+      });
+      return json({ matches });
     }
     // Per-user documents for the dashboard and the scorecard.
     for (const [name, validate, empty] of [['dashboard', validateDashboard, { positions: [], exitMarks: {}, asOf: null, source: '', portfolioXirr: null }], ['scorecard', validateScorecard, null]]) {

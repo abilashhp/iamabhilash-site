@@ -94,73 +94,131 @@ import '../../styles/mf-tools.css';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { $, esc, pct, inr, setMsg, requireSignIn, api, fetchNavs, staleCodes, loadTer, terOf, shortName, resolveByName, fetchAmcHoldings, BENCH } from '../../lib/mf-client.js';
 import { parseCsv, rollingReturns, equityWeights, overlap, sectorWeights } from '../../../mf-alerts/analyzer.js';
-import { parseCasLines, parseSummaryLines, xirr, schemeCashflows, activeSip, parseHoldingsCsvRows, exitFlags } from '../../../mf-alerts/portfolio-import.js';
+import { parseCasLines, parseSummaryLines, xirr, schemeCashflows, activeSip, parseHoldingsCsvRows, exitFlags, isMfcSummary, parseMfcSummary } from '../../../mf-alerts/portfolio-import.js';
 
 let doc = null, portfolios = [], analyzer = null, navs = new Map(), terRows = null, holdings = {}, pending = null, lastText = '';
 
 // ---------- import: CAS PDF ----------
-// pdf.js text items -> lines: items sharing a baseline (±2pt) in x order.
-async function pdfLines(data, password) {
+// pdf.js text items per page as { str, x, y }, and the same as lines
+// (items sharing a baseline ±2pt, in x order) for the line-based layouts.
+async function pdfPages(data, password) {
     const pdfjs = await import('pdfjs-dist');
     pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
     const pdf = await pdfjs.getDocument({ data, password }).promise;
-    const lines = [];
+    const pages = [];
     for (let p = 1; p <= pdf.numPages; p++) {
         const items = (await (await pdf.getPage(p)).getTextContent()).items.filter((i) => i.str && i.str.trim());
-        items.sort((a, b) => b.transform[5] - a.transform[5] || a.transform[4] - b.transform[4]);
+        pages.push(items.map((i) => ({ str: i.str, x: i.transform[4], y: i.transform[5] })));
+    }
+    return pages;
+}
+function pagesToLines(pages) {
+    const lines = [];
+    for (const items of pages) {
+        const sorted = [...items].sort((a, b) => b.y - a.y || a.x - b.x);
         let cur = [], y = null;
-        for (const it of items) {
-            if (y !== null && Math.abs(it.transform[5] - y) > 2) { lines.push(cur); cur = []; }
-            if (!cur.length) y = it.transform[5];
+        for (const it of sorted) {
+            if (y !== null && Math.abs(it.y - y) > 2) { lines.push(cur); cur = []; }
+            if (!cur.length) y = it.y;
             cur.push(it);
         }
         if (cur.length) lines.push(cur);
     }
-    return lines.map((l) => l.sort((a, b) => a.transform[4] - b.transform[4]).map((i) => i.str.trim()).join(' '));
+    return lines.map((l) => l.sort((a, b) => a.x - b.x).map((i) => i.str.trim()).join(' '));
 }
+
+// Import items: one per statement row, each with a scheme code you can change in
+// the preview; merged into one position per scheme on save.
+// { label, note, schemeCode, schemeName, units, value, cost, sip, flows|null }
+function mergeItems(items) {
+    const by = new Map();
+    for (const it of items) {
+        if (!it.schemeCode) continue;
+        const p = by.get(it.schemeCode) || { schemeCode: it.schemeCode, schemeName: it.schemeName, units: 0, value: 0, cost: 0, costUnits: 0, withCost: 0, withoutCost: 0, sip: 0, flows: [], partial: false };
+        p.units += it.units || 0; p.value += it.value || 0; p.sip += it.sip || 0;
+        if (it.cost) { p.cost += it.cost; p.costUnits += it.units || 0; p.withCost++; } else p.withoutCost++;
+        if (it.flows) p.flows.push(...it.flows); else p.partial = true;
+        by.set(it.schemeCode, p);
+    }
+    return [...by.values()].map((p) => ({
+        schemeCode: p.schemeCode, schemeName: p.schemeName, units: p.units || null, value: p.value || null,
+        cost: p.withCost ? p.cost : null,
+        // Only part of the holding has an invested amount (e.g. demat lots): say which units it covers.
+        ...(p.withCost && p.withoutCost ? { costUnits: p.costUnits } : {}),
+        sip: p.sip || null, xirr: p.partial ? null : xirr(p.flows),
+    }));
+}
+
+// MFCentral summary: rows carry no ISIN, so each is matched by its NAV on its date.
+async function mfcItems(pages) {
+    const { asOf, rows } = parseMfcSummary(pages);
+    if (!rows.length) return null;
+    setMsg($('importMsg'), `Matching ${rows.length} holdings to AMFI schemes by NAV…`);
+    const { matches } = await api('amfi/match', { method: 'POST', body: JSON.stringify({ rows: rows.map(({ name, nav, navDate, units, value }) => ({ name, nav, navDate, units, value })) }) });
+    const items = rows.map((r, i) => {
+        const m = matches[i];
+        return {
+            label: r.name, note: `${r.section === 'demat' ? 'Demat' : 'Statement of account'}${m ? (m.method === 'nav' ? ' · matched by NAV' : ' · matched by name and price — check') : ' · not matched'}`,
+            schemeCode: m ? m.code : '', schemeName: m ? m.name : '', units: r.units, value: r.value, cost: r.invested, sip: null, flows: null,
+        };
+    });
+    return { items, asOf, source: 'CAS summary (MFCentral)' };
+}
+
 $('casRead').addEventListener('click', async () => {
     const file = $('casFile').files[0];
     if (!file) { setMsg($('importMsg'), 'Choose your CAS PDF first.', 'err'); return; }
     setMsg($('importMsg'), 'Opening the PDF…');
-    let lines;
-    try { lines = await pdfLines(new Uint8Array(await file.arrayBuffer()), $('casPassword').value); }
+    let pages;
+    try { pages = await pdfPages(new Uint8Array(await file.arrayBuffer()), $('casPassword').value); }
     catch (err) {
         setMsg($('importMsg'), err && err.name === 'PasswordException' ? ($('casPassword').value ? 'Wrong password for this PDF.' : 'This PDF needs its password.') : `Couldn't read the PDF: ${err.message}`, 'err');
         return;
     }
     $('casPassword').value = '';
+    const lines = pagesToLines(pages);
     lastText = lines.join('\n');
-    const parsed = parseCasLines(lines);
-    let schemes = parsed.schemes.filter((s) => (s.units || 0) > 0.0005 || (s.value || 0) > 0);
-    const summary = !schemes.length;
-    if (summary) schemes = parseSummaryLines(lines);
-    if (!schemes.length) { setMsg($('importMsg'), 'No funds found in this PDF. Is it a CAMS/KFintech CAS? You can download the text that was read to check.', 'err'); showPreview([], ['No funds found.']); return; }
-    setMsg($('importMsg'), 'Matching funds to AMFI scheme codes…');
-    let map = {};
-    try { map = await api('amfi/isin?isins=' + [...new Set(schemes.map((s) => s.isin))].join(',')); } catch (err) { setMsg($('importMsg'), `AMFI lookup failed: ${err.message}`, 'err'); }
-    // One position per scheme (a scheme can sit in several folios).
-    const byCode = new Map(), warnings = [...parsed.warnings];
-    let fullHistory = true;
-    const allFlows = [];
-    for (const s of schemes) {
-        const m = map[s.isin];
-        if (!m) { warnings.push(`${s.name || s.isin}: ISIN ${s.isin} isn't in AMFI's current list (merged or closed?) — left out.`); continue; }
-        const flows = summary ? null : schemeCashflows(s);
-        if (!flows) fullHistory = false; else allFlows.push(...flows);
-        const p = byCode.get(m.code) || { schemeCode: m.code, schemeName: m.name, units: 0, value: 0, cost: 0, sip: 0, flows: [], partial: false };
-        p.units += s.units || 0; p.value += s.value || 0; p.cost += s.cost || 0;
-        p.sip += (summary ? null : activeSip(s, parsed.period && parsed.period.to)) || 0;
-        if (flows) p.flows.push(...flows); else p.partial = true;
-        byCode.set(m.code, p);
-    }
-    const positions = [...byCode.values()].map((p) => ({
-        schemeCode: p.schemeCode, schemeName: p.schemeName, units: p.units || null, value: p.value || null, cost: p.cost || null, sip: p.sip || null,
-        xirr: p.partial ? null : xirr(p.flows),
-    }));
-    pending = { positions, source: summary ? 'CAS (summary)' : 'CAS', asOf: (parsed.period && parsed.period.to) || null, portfolioXirr: fullHistory && allFlows.length ? xirr(allFlows) : null };
-    if (!summary && !fullHistory) warnings.push('XIRR needs every fund\'s full history — this statement starts after some purchases, so XIRR is left out for those funds (request a CAS from your first investment).');
-    setMsg($('importMsg'), `Found ${positions.length} fund(s)${summary ? ' (summary statement — no transactions, so no SIP amounts or XIRR)' : ''}. Check, then save.`, 'ok');
-    showPreview(positions, warnings);
+    const warnings = [];
+    try {
+        if (isMfcSummary(lines.join(' '))) {
+            const r = await mfcItems(pages);
+            if (r) {
+                pending = { ...r, portfolioXirr: null };
+                const unmatched = r.items.filter((x) => !x.schemeCode).length;
+                if (unmatched) warnings.push(`${unmatched} holding(s) couldn't be matched — type their AMFI scheme code, or they're left out.`);
+                warnings.push('A summary statement has no transactions, so there are no SIP amounts or XIRR. Demat holdings show no invested amount, so invested and gain cover only the statement-of-account part.');
+                setMsg($('importMsg'), `Found ${r.items.length} holding(s). Check the matches, then save.`, 'ok');
+                showPreview(pending.items, warnings);
+                return;
+            }
+        }
+        const parsed = parseCasLines(lines);
+        warnings.push(...parsed.warnings);
+        let schemes = parsed.schemes.filter((s) => (s.units || 0) > 0.0005 || (s.value || 0) > 0);
+        const summary = !schemes.length;
+        if (summary) schemes = parseSummaryLines(lines);
+        if (!schemes.length) { setMsg($('importMsg'), 'No funds found in this PDF. Is it a CAMS/KFintech or MFCentral CAS? You can download the text that was read to check.', 'err'); showPreview([], ['No funds found.']); return; }
+        setMsg($('importMsg'), 'Matching funds to AMFI scheme codes…');
+        let map = {};
+        try { map = await api('amfi/isin?isins=' + [...new Set(schemes.map((s) => s.isin))].join(',')); } catch (err) { warnings.push(`AMFI lookup failed: ${err.message}`); }
+        let fullHistory = true;
+        const allFlows = [];
+        const items = schemes.map((s) => {
+            const m = map[s.isin];
+            const flows = summary ? null : schemeCashflows(s);
+            if (!flows) fullHistory = false; else allFlows.push(...flows);
+            return {
+                label: s.name || s.isin, note: m ? `ISIN ${s.isin}` : `ISIN ${s.isin} isn't in AMFI's current list (merged or closed?)`,
+                schemeCode: m ? m.code : '', schemeName: m ? m.name : '', units: s.units, value: s.value, cost: s.cost,
+                sip: summary ? null : activeSip(s, parsed.period && parsed.period.to), flows,
+            };
+        });
+        if (!summary && !fullHistory) warnings.push('XIRR needs every fund\'s full history — this statement starts after some purchases, so XIRR is left out for those funds (request a CAS from your first investment).');
+        if (summary) warnings.push('A summary statement has no transactions, so there are no SIP amounts or XIRR.');
+        pending = { items, source: summary ? 'CAS (summary)' : 'CAS', asOf: (parsed.period && parsed.period.to) || null, portfolioXirr: fullHistory && allFlows.length ? xirr(allFlows) : null };
+        setMsg($('importMsg'), `Found ${items.length} holding(s). Check, then save.`, 'ok');
+        showPreview(items, warnings);
+    } catch (err) { setMsg($('importMsg'), `Couldn't finish reading the statement: ${err.message}`, 'err'); }
 });
 
 // ---------- import: CSV ----------
@@ -175,28 +233,48 @@ $('csvFile').addEventListener('change', async (e) => {
     let map = {};
     const isins = rows.filter((r) => !r.schemeCode && r.isin).map((r) => r.isin);
     if (isins.length) { try { map = await api('amfi/isin?isins=' + isins.join(',')); } catch (err) { warnings.push(`AMFI lookup failed: ${err.message}`); } }
-    const positions = [];
+    const items = [];
     for (const r of rows) {
         let code = r.schemeCode, name = r.name;
         if (!code && r.isin && map[r.isin]) ({ code, name } = map[r.isin]);
         if (!code && r.name) { const hit = await resolveByName(r.name).catch(() => null); if (hit) ({ schemeCode: code, schemeName: name } = hit); }
-        if (!code) { warnings.push(`${r.name || r.isin}: couldn't find its AMFI scheme code — add a scheme code column.`); continue; }
-        positions.push({ schemeCode: String(code), schemeName: name || `Scheme ${code}`, units: r.units, value: r.value, cost: r.cost, sip: r.sip, xirr: null });
+        items.push({ label: r.name || r.isin || code, note: code ? 'CSV' : 'not matched', schemeCode: code ? String(code) : '', schemeName: name || '', units: r.units, value: r.value, cost: r.cost, sip: r.sip, flows: null });
     }
-    pending = { positions, source: 'CSV', asOf: new Date().toISOString().slice(0, 10), portfolioXirr: null };
-    setMsg($('importMsg'), `Found ${positions.length} fund(s). Check, then save.`, 'ok');
-    showPreview(positions, warnings);
+    if (items.some((x) => !x.schemeCode)) warnings.push('Some rows couldn\'t be matched — type their AMFI scheme code, or they\'re left out.');
+    pending = { items, source: 'CSV', asOf: new Date().toISOString().slice(0, 10), portfolioXirr: null };
+    setMsg($('importMsg'), `Found ${items.length} row(s). Check, then save.`, 'ok');
+    showPreview(items, warnings);
     e.target.value = '';
 });
 
-function showPreview(positions, warnings) {
+function showPreview(items, warnings) {
     $('preview').hidden = false;
     $('downloadText').hidden = !lastText;
-    $('previewTable').innerHTML = `<thead><tr><th>Fund</th><th class="num">Units</th><th class="num">Value</th><th class="num">Invested</th><th class="num">Monthly SIP</th><th class="num">XIRR</th></tr></thead><tbody>`
-        + positions.map((p) => `<tr><td><div class="fname">${esc(shortName(p.schemeName))}</div><div class="fmeta">${esc(p.schemeCode)}</div></td><td class="num">${esc(p.units ? p.units.toFixed(3) : '—')}</td><td class="num">${esc(inr(p.value))}</td><td class="num">${esc(inr(p.cost))}</td><td class="num">${esc(p.sip ? inr(p.sip) : '—')}</td><td class="num">${esc(pct(p.xirr))}</td></tr>`).join('') + '</tbody>';
-    $('previewWarn').innerHTML = warnings.map((w) => `<p class="msg err">${esc(w)}</p>`).join('');
-    $('previewSave').disabled = !positions.length;
+    $('previewTable').innerHTML = `<thead><tr><th>In the statement</th><th>AMFI scheme</th><th class="num">Units</th><th class="num">Value</th><th class="num">Invested</th><th class="num">Monthly SIP</th></tr></thead><tbody>`
+        + items.map((p, i) => `<tr class="${esc(p.schemeCode ? '' : 'unmatched')}">
+            <td><div class="fname">${esc(p.label)}</div><div class="fmeta">${esc(p.note || '')}</div></td>
+            <td><input class="code" data-item="${esc(i)}" value="${esc(p.schemeCode)}" placeholder="scheme code" inputmode="numeric" aria-label="AMFI scheme code for ${esc(p.label)}"><div class="fmeta" data-itemname="${esc(i)}">${esc(p.schemeName ? shortName(p.schemeName) + (p.schemeName.match(/\b(direct|regular)\b.*$/i) ? ' · ' + p.schemeName.match(/\b(direct|regular)\b.*$/i)[0] : '') : 'not matched — left out unless you add a code')}</div></td>
+            <td class="num">${esc(p.units ? p.units.toFixed(3) : '—')}</td><td class="num">${esc(inr(p.value))}</td><td class="num">${esc(p.cost ? inr(p.cost) : '—')}</td><td class="num">${esc(p.sip ? inr(p.sip) : '—')}</td></tr>`).join('') + '</tbody>';
+    // Notes (what a statement type can't give) are grey; problems are red.
+    $('previewWarn').innerHTML = warnings.map((w) => `<p class="msg ${/^A summary statement|^XIRR needs/.test(w) ? '' : 'err'}">${esc(w)}</p>`).join('');
+    $('previewSave').disabled = !items.some((x) => x.schemeCode);
 }
+// Changing a row's scheme code: look up its name so you can see what you picked.
+$('previewTable').addEventListener('change', async (e) => {
+    const i = e.target.dataset.item;
+    if (i === undefined || !pending) return;
+    const it = pending.items[+i], code = e.target.value.trim();
+    const nameEl = $('previewTable').querySelector(`[data-itemname="${i}"]`);
+    if (!/^\d{3,7}$/.test(code)) { it.schemeCode = ''; it.schemeName = ''; nameEl.textContent = code ? 'not a scheme code' : 'left out'; $('previewSave').disabled = !pending.items.some((x) => x.schemeCode); return; }
+    it.schemeCode = code; nameEl.textContent = 'looking up…';
+    try {
+        const b = await (await fetch('https://api.mfapi.in/mf/' + code + '/latest', { signal: AbortSignal.timeout(10000) })).json();
+        it.schemeName = b && b.meta && b.meta.scheme_name || `Scheme ${code}`;
+    } catch { it.schemeName = `Scheme ${code}`; }
+    nameEl.textContent = shortName(it.schemeName);
+    e.target.closest('tr').classList.remove('unmatched');
+    $('previewSave').disabled = false;
+});
 $('previewCancel').addEventListener('click', () => { $('preview').hidden = true; pending = null; setMsg($('importMsg'), ''); });
 $('downloadText').addEventListener('click', () => {
     const a = document.createElement('a');
@@ -206,9 +284,11 @@ $('downloadText').addEventListener('click', () => {
 });
 $('previewSave').addEventListener('click', async () => {
     try {
-        doc = await api('dashboard', { method: 'POST', body: JSON.stringify({ ...pending, exitMarks: doc.exitMarks }) });
+        const positions = mergeItems(pending.items);
+        const left = pending.items.filter((x) => !x.schemeCode).length;
+        doc = await api('dashboard', { method: 'POST', body: JSON.stringify({ positions, source: pending.source, asOf: pending.asOf, portfolioXirr: pending.portfolioXirr, exitMarks: doc.exitMarks }) });
         $('preview').hidden = true; pending = null; lastText = '';
-        setMsg($('importMsg'), 'Saved.', 'ok');
+        setMsg($('importMsg'), `Saved ${positions.length} fund(s)${left ? `; ${left} unmatched row(s) left out` : ''}.`, 'ok');
         await refresh();
     } catch (err) { setMsg($('importMsg'), err.message, 'err'); }
 });
@@ -261,12 +341,17 @@ function render() {
     if (!funds.length) return;
 
     // KPIs
-    const cost = funds.reduce((a, f) => a + (f.cost || 0), 0), sip = funds.reduce((a, f) => a + (f.sip || 0), 0);
-    const gain = cost ? total - cost : null;
+    // Invested and gain only over units with a known cost (demat lots show none).
+    const sip = funds.reduce((a, f) => a + (f.sip || 0), 0);
+    const withCost = funds.filter((f) => f.cost);
+    const cost = withCost.reduce((a, f) => a + f.cost, 0);
+    const costValue = withCost.reduce((a, f) => a + (f.costUnits !== undefined && f.units ? f.value * f.costUnits / f.units : f.value), 0);
+    const gain = cost ? costValue - cost : null;
+    const uncovered = total - costValue;
     const flagged = funds.filter((f) => f.flags.some((x) => x.severity === 'exit')).length, review = funds.filter((f) => !f.flags.some((x) => x.severity === 'exit') && f.flags.some((x) => x.severity === 'review')).length;
     $('kpis').innerHTML = [
         ['Current value', inr(total), `${funds.length} funds`],
-        ['Invested', cost ? inr(cost) : '—', cost ? `gain ${inr(gain)} (${pct(gain / cost)})` : 'not in the import'],
+        ['Invested', cost ? inr(cost) : '—', cost ? `gain ${inr(gain)} (${pct(gain / cost)})${uncovered > 1 ? ` · ${inr(uncovered)} without an invested amount` : ''}` : 'not in the import'],
         ['XIRR', pct(doc.portfolioXirr), doc.portfolioXirr === null ? 'needs a full-history detailed CAS' : 'whole portfolio, since first investment'],
         ['Monthly SIPs', sip ? inr(sip) : '—', sip ? `${funds.filter((f) => f.sip).length} active SIPs` : 'from a detailed CAS or a CSV column'],
         ['Flagged', `${flagged} exit · ${review} review`, 'see below'],
@@ -362,5 +447,8 @@ async function refresh() {
 
 <style is:global>
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 10px; }
+#previewTable input.code { width: 90px; padding: 3px 6px; font-variant-numeric: tabular-nums; }
+#previewTable tr.unmatched td { background: rgba(251,191,36,0.06); }
+#previewTable tr.unmatched input.code { border-color: #b45309; }
 @media (max-width: 720px) { .two { grid-template-columns: 1fr; } }
 </style>

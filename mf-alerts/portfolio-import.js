@@ -252,6 +252,9 @@ export function validateDashboard(input) {
     if (!/^\d{3,7}$/.test(schemeCode)) throw new Error(`"${String(p && p.schemeName || schemeCode).slice(0, 60)}" needs an AMFI scheme code.`);
     const schemeName = String(p.schemeName || '').slice(0, 160);
     const out = { schemeCode, schemeName, units: num(p.units, 'Units', schemeName), value: num(p.value, 'Value', schemeName), cost: num(p.cost, 'Cost', schemeName), sip: num(p.sip, 'SIP', schemeName) };
+    // Units the invested amount covers, when only part of a holding has one (e.g. demat lots).
+    const cu = num(p.costUnits, 'Units with a known cost', schemeName);
+    if (cu !== null && out.cost !== null) out.costUnits = cu;
     if (!(out.units > 0) && !(out.value > 0)) throw new Error(`${schemeName}: needs units or a value.`);
     if (p.xirr !== null && p.xirr !== undefined && p.xirr !== '') { const x = Number(p.xirr); if (Number.isFinite(x) && Math.abs(x) < 100) out.xirr = x; }
     return out;
@@ -286,4 +289,170 @@ export function parseNavAll(text) {
     }
   }
   return map;
+}
+
+// ---------- MFCentral "Consolidated Account Summary" (CAMS + KFintech) ----------
+// A table without ISINs: Folio No. / Client Id | Scheme Details | Invested
+// Value | Balance Units | NAV Date | NAV | Market Value | Gain/Loss, in two
+// sections — SoA (folio numbers) and Demat (client ids; invested shows 0.00,
+// exchange-traded ETFs may show no NAV). Names and gain cells wrap onto extra
+// lines, so it's read by position: every text item joins the row whose
+// folio/client-id cell is nearest vertically.
+// pages: [[{ str, x, y }]] in PDF coordinates (y grows upward).
+const SOA_FOLIO = /^\d{5,}(?:\s*\/\s*\d+)?$/;
+const DEMAT_ID = /^(?:IN\d{6}-\d{8}|\d{8}-\d{8})$/;
+const AMOUNT = /^-?[\d,]+\.\d+$/;
+const ROW_DATE = /^(?:\d{1,2}-[A-Za-z]{3}-\d{4}|\d{4}-\d{2}-\d{2})$/;
+const HEADER_WORDS = /^(folio no\.?|client id|scheme details|invested value|\(inr\)|balance|units|nav date|nav|market value|gain\/loss|\(absolute\)|total|soa holdings|demat holdings)$/i;
+export function isMfcSummary(text) {
+  return /Consolidated Account Summary/i.test(text) && /Scheme Details/i.test(text) && /Market Value/i.test(text);
+}
+const isoDate = (s) => {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const t = parseCasDate(s);
+  return t === null ? null : iso(t);
+};
+export function parseMfcSummary(pages) {
+  const all = pages.flat().map((i) => i.str).join(' ');
+  const asOfM = /As\s+on\s+Date\s*:\s*(\d{1,2}-[A-Za-z]{3}-\d{4})/i.exec(all);
+  const rows = [];
+  for (const items of pages) {
+    const clean = items.map((i) => ({ ...i, str: String(i.str || '').trim() })).filter((i) => i.str);
+    let anchors = clean.filter((i) => SOA_FOLIO.test(i.str) || DEMAT_ID.test(i.str));
+    if (!anchors.length) continue;
+    // The folio column is the table's left edge: drop stray digit runs further right.
+    const left = Math.min(...anchors.map((a) => a.x));
+    anchors = anchors.filter((a) => a.x - left < 40).sort((a, b) => b.y - a.y);
+    const gaps = anchors.slice(1).map((a, i) => anchors[i].y - a.y).filter((g) => g > 5).sort((a, b) => a - b);
+    const reach = (gaps.length ? gaps[Math.floor(gaps.length / 2)] : 40) * 0.55;
+    const cells = anchors.map(() => []);
+    for (const it of clean) {
+      if (anchors.includes(it) || HEADER_WORDS.test(it.str)) continue;
+      let best = -1, dist = Infinity;
+      anchors.forEach((a, k) => { const d = Math.abs(a.y - it.y); if (d < dist) { dist = d; best = k; } });
+      if (best >= 0 && dist <= reach && it.x > anchors[best].x) cells[best].push(it);
+    }
+    anchors.forEach((a, k) => {
+      const its = cells[k];
+      const nums = its.filter((i) => AMOUNT.test(i.str)).sort((p, q) => p.x - q.x).map((i) => parseNum(i.str));
+      const date = its.find((i) => ROW_DATE.test(i.str));
+      const name = its.filter((i) => !AMOUNT.test(i.str) && !ROW_DATE.test(i.str) && !/^\(?[+-]?[\d.,]+%\)?$/.test(i.str))
+        .sort((p, q) => (Math.abs(p.y - q.y) > 2 ? q.y - p.y : p.x - q.x)).map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim();
+      if (nums.length < 4 || !name) return;
+      const [invested, units, nav, value] = nums;
+      rows.push({
+        section: DEMAT_ID.test(a.str) ? 'demat' : 'soa', name,
+        invested: DEMAT_ID.test(a.str) && !invested ? null : invested,
+        units, nav: nav > 0 ? nav : null, navDate: date ? isoDate(date.str) : null, value,
+      });
+    });
+  }
+  return { asOf: asOfM ? iso(parseCasDate(asOfM[1])) : null, rows };
+}
+
+// ---------- AMFI NAV tables and matching a row to a scheme ----------
+// NAVAll.txt ("Scheme Code;ISIN…;ISIN…;Scheme Name;Plan;Option;NAV;Date") or the
+// history report ("Scheme Code;NAV Name;Plan;Option;ISIN…;ISIN…;NAV;Date"),
+// told apart by the header. -> [{ code, name, nav, date }]
+export function parseAmfiNavTable(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const head = (lines[0] || '').split(';').map((h) => h.trim().toLowerCase());
+  const at = (re) => head.findIndex((h) => re.test(h));
+  const c = { code: at(/scheme code/), name: at(/scheme name|nav name/), plan: at(/^plan$/), option: at(/^option$/), nav: at(/net asset value/), date: at(/^date$/) };
+  if (c.code < 0 || c.name < 0 || c.nav < 0) return [];
+  const out = [];
+  for (const line of lines.slice(1)) {
+    const f = line.split(';');
+    if (!/^\d{3,7}$/.test((f[c.code] || '').trim())) continue;
+    const nav = Number(f[c.nav]);
+    if (!(nav > 0)) continue;
+    // The history report's names already carry plan and option; NAVAll's don't.
+    let name = (f[c.name] || '').trim();
+    const has = (x) => name.toLowerCase().replace(/[^a-z]/g, '').includes(x.toLowerCase().replace(/[^a-z]/g, ''));
+    for (const extra of [c.plan >= 0 ? f[c.plan] : '', c.option >= 0 ? f[c.option] : '']) if (extra && extra.trim() && !has(extra.trim())) name += ` - ${extra.trim()}`;
+    out.push({ code: f[c.code].trim(), name, nav, date: c.date >= 0 ? isoDate((f[c.date] || '').trim()) : null });
+  }
+  return out;
+}
+
+// Depository/broker abbreviations -> words, AMC boilerplate dropped, so
+// "NIPPON INDIA MUTUAL FUND MULT CAP FD DIRECT GROWTH PL GROWTH" compares with
+// "Nippon India Multi Cap Fund - Direct Plan Growth Plan - Growth Option".
+const ABBREV = { fd: 'fund', mult: 'multi', dir: 'direct', dr: 'direct', drpl: 'direct plan', pl: 'plan', grwth: 'growth', grw: 'growth', gr: 'growth', op: 'option', opt: 'option', corp: 'corporate', bd: 'bond', commod: 'commodities', smallcap: 'small cap', midcap: 'mid cap', largecap: 'large cap', flexicap: 'flexi cap', multicap: 'multi cap', s: 's', p: 'p' };
+const STOP = new Set(['mutual', 'fund', 'mf', 'the', 'plan', 'option', 'scheme', 'and', 'ltd', 'limited', 'private', 'asset', 'management', 'company', 'india']);
+export function nameTokens(name) {
+  return String(name || '').toLowerCase().replace(/\(.*?\)/g, ' ').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().split(' ')
+    .flatMap((w) => (ABBREV[w] || w).split(' ')).filter((w) => w && !STOP.has(w));
+}
+// Words every scheme name shares; left out when only the name can decide.
+const GENERIC = new Set(['direct', 'regular', 'growth', 'idcw', 'cap', 'plan', 'option', 'dividend', 'bonus', 'payout', 'reinvestment', 'open', 'ended', 'index', 'etf']);
+function tokenDice(a, b, distinctiveOnly = false) {
+  const keep = (w) => !distinctiveOnly || !GENERIC.has(w);
+  const A = new Set(nameTokens(a).filter(keep)), B = new Set(nameTokens(b).filter(keep));
+  if (!A.size || !B.size) return 0;
+  let n = 0;
+  for (const w of A) if (B.has(w)) n++;
+  return (2 * n) / (A.size + B.size);
+}
+// Variant preference within one fund: Growth over IDCW/Bonus/Dividend, Direct over Regular.
+function variantBonus(rowName, cand) {
+  const r = rowName.toLowerCase(), n = cand.toLowerCase();
+  let b = 0;
+  if (!/idcw|dividend|payout|bonus/.test(r) && /idcw|dividend|payout|bonus/.test(n)) b -= 0.5;
+  if (/\b(dir|direct|dr|drpl)\b/.test(r) && /regular/.test(n)) b -= 0.5;
+  if (!/\b(dir|direct|dr|drpl)\b|direct/.test(r) && /direct/.test(n) && /regular/.test(r)) b -= 0.5;
+  return b;
+}
+// row: { name, nav, value, units }; table: that day's NAVs.
+// By NAV: schemes whose NAV equals the row's (to its printed precision); the
+// name only picks among them. Without a NAV (exchange-traded units): the best
+// name match among schemes priced within 5% of value ÷ units, if clearly a match.
+export function matchScheme(row, table) {
+  if (row.nav) {
+    const decimals = (String(row.nav).split('.')[1] || '').length;
+    const tol = Math.max(0.00005, 0.5 * Math.pow(10, -Math.max(decimals, 2)));
+    const cands = table.filter((t) => Math.abs(t.nav - row.nav) <= tol);
+    if (cands.length) {
+      const ranked = cands.map((t) => ({ t, s: tokenDice(row.name, t.name) + variantBonus(row.name, t.name) })).sort((a, b) => b.s - a.s);
+      if (ranked[0].s > 0.2) return { code: ranked[0].t.code, name: ranked[0].t.name, method: 'nav', alternatives: ranked.slice(1, 4).map((x) => x.t.name) };
+    }
+    return null; // a NAV that matches nothing here: not one of these schemes, whatever the name says
+  }
+  const price = row.units > 0 && row.value > 0 ? row.value / row.units : null;
+  const pool = price ? table.filter((t) => Math.abs(t.nav - price) / price <= 0.05) : table;
+  const ranked = pool.map((t) => ({ t, s: tokenDice(row.name, t.name, true) + variantBonus(row.name, t.name) })).sort((a, b) => b.s - a.s);
+  if (ranked.length && ranked[0].s >= 0.6 && (ranked.length < 2 || ranked[0].s - ranked[1].s >= 0.05)) {
+    return { code: ranked[0].t.code, name: ranked[0].t.name, method: 'name', alternatives: ranked.slice(1, 4).map((x) => x.t.name) };
+  }
+  return null;
+}
+
+// Matching a whole statement. AMFI's NAVAll.txt is complete but only for the
+// latest NAV date; the history report gives older dates but covers only about
+// half the schemes. So: latest-date rows use NAVAll; older rows try the history
+// report, then confirm the closest names in NAVAll against each candidate's own
+// NAV on that date (navOn). Rows without a NAV match by name and price in NAVAll.
+// load: { navAll(): text, history(isoDate): text, navOn(code, isoDate): number|null }
+export async function matchStatementRows(rows, load) {
+  const latestTable = parseAmfiNavTable(await load.navAll());
+  const latest = latestTable.reduce((a, t) => (t.date && t.date > a ? t.date : a), '');
+  const histories = new Map();
+  const historyFor = async (d) => {
+    if (!histories.has(d)) histories.set(d, load.history(d).then(parseAmfiNavTable).catch(() => []));
+    return histories.get(d);
+  };
+  return Promise.all(rows.map(async (r) => {
+    if (!r.nav || !r.navDate || r.navDate === latest) return matchScheme(r, latestTable);
+    const viaHistory = matchScheme(r, await historyFor(r.navDate));
+    if (viaHistory) return viaHistory;
+    const decimals = (String(r.nav).split('.')[1] || '').length;
+    const tol = Math.max(0.00005, 0.5 * Math.pow(10, -Math.max(decimals, 2)));
+    const shortlist = latestTable.map((t) => ({ t, s: tokenDice(r.name, t.name) + variantBonus(r.name, t.name) }))
+      .filter((x) => x.s >= 0.4).sort((a, b) => b.s - a.s).slice(0, 4);
+    for (const { t } of shortlist) {
+      const nav = await load.navOn(t.code, r.navDate).catch(() => null);
+      if (nav !== null && Math.abs(nav - r.nav) <= tol) return { code: t.code, name: t.name, method: 'nav', alternatives: [] };
+    }
+    return null;
+  }));
 }
