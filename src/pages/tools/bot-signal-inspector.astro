@@ -160,13 +160,20 @@ import Layout from '../../layouts/Layout.astro';
 const CIRC = 2 * Math.PI * 40; // circumference for r=40 donut ≈ 251.3
 
 // ── PASSIVE SIGNAL DEFINITIONS ───────────────────────────────────────
+// `decisive` signals are conclusive on their own: real browsers never fail them,
+// so one failure means "Automated" whatever the other signals average out to.
+
+const UA = navigator.userAgent;
+const IS_IOS = /iPhone|iPad|iPod/.test(UA) || (/Macintosh/.test(UA) && navigator.maxTouchPoints > 1); // iPadOS reports a Mac UA
+const IS_HANDHELD = IS_IOS || /Android/i.test(UA) || !!(navigator.userAgentData && navigator.userAgentData.mobile) || matchMedia('(pointer: coarse)').matches;
 
 const PASSIVE = [
     {
         key: 'webdriver',
         name: 'Automation Flag',
-        desc: 'navigator.webdriver — set to true by Selenium, Playwright & Puppeteer',
+        desc: 'Definitive · navigator.webdriver — set to true by Selenium, Playwright & Puppeteer',
         weight: 3,
+        decisive: true,
         run() {
             const v = navigator.webdriver;
             if (v === true)
@@ -175,17 +182,72 @@ const PASSIVE = [
         },
     },
     {
-        key: 'outer-window',
-        name: 'Window Dimensions',
-        desc: 'outerWidth / outerHeight — headless Chrome always reports 0 × 0',
+        key: 'headless',
+        name: 'Headless Browser',
+        desc: 'Definitive · user agent and Client Hints — headless Chrome calls itself "HeadlessChrome" unless a script hides it',
+        weight: 3,
+        decisive: true,
+        run() {
+            const brands = navigator.userAgentData ? navigator.userAgentData.brands.map(b => b.brand) : [];
+            const m = /HeadlessChrome\/[\d.]+|PhantomJS\/[\d.]+|SlimerJS|HtmlUnit/i.exec(UA);
+            if (m) return { status: 'fail', value: m[0], detail: 'The user agent names a headless or scripted browser' };
+            const hb = brands.find(b => /headless/i.test(b));
+            if (hb) return { status: 'fail', value: hb, detail: 'The Client Hints brand list names a headless browser' };
+            return { status: 'pass', value: 'none found', detail: 'No headless markers in the user agent or Client Hints' };
+        },
+    },
+    {
+        key: 'automation-globals',
+        name: 'Automation Artifacts',
+        desc: 'Definitive · globals and attributes left by ChromeDriver, Puppeteer, Playwright, PhantomJS and Selenium',
+        weight: 3,
+        decisive: true,
+        run() {
+            const re = /^(\$?cdc_|\$wdc_|__playwright|__pwInitScripts|__puppeteer|_phantom|callPhantom|__nightmare|domAutomation|__selenium|__webdriver|__driver_|__fxdriver|_Selenium_IDE)/;
+            const found = [...Object.getOwnPropertyNames(window), ...Object.getOwnPropertyNames(document)].filter(k => re.test(k));
+            for (const a of ['webdriver', 'selenium', 'driver']) if (document.documentElement.hasAttribute(a)) found.push(`<html ${a}>`);
+            if (found.length) return { status: 'fail', value: found.slice(0, 3).join(', '), detail: 'Automation tooling has injected itself into this page' };
+            return { status: 'pass', value: 'none found', detail: 'No automation globals or attributes present' };
+        },
+    },
+    {
+        key: 'client-hints',
+        name: 'UA / Client Hints Consistency',
+        desc: 'Compares the user-agent string with navigator.userAgentData — UA-spoofing bots often change one and forget the other',
         weight: 2,
         run() {
-            const w = window.outerWidth, h = window.outerHeight;
-            if (w === 0 || h === 0)
-                return { status: 'fail', value: `${w} × ${h}`, detail: 'Headless Chrome reports 0 × 0 outer dimensions' };
-            if (w === screen.width && h === screen.height)
-                return { status: 'warn', value: `${w} × ${h}`, detail: 'Window fills entire screen — uncommon for real desktop sessions' };
-            return { status: 'pass', value: `${w} × ${h}`, detail: 'Normal windowed browser dimensions' };
+            const d = navigator.userAgentData;
+            const claimsChromium = /Chrome\/|Edg\//.test(UA) && !IS_IOS; // Chrome on iOS is WebKit: no Client Hints
+            if (!d) {
+                if (claimsChromium) return { status: 'warn', value: 'missing', detail: 'The UA claims Chrome or Edge, but Client Hints are absent — the UA may be spoofed' };
+                return { status: 'pass', value: 'not exposed', detail: 'Expected: only Chromium-based browsers expose Client Hints' };
+            }
+            if (!claimsChromium) return { status: 'fail', value: 'present', detail: 'The UA claims a non-Chromium browser, yet Chromium Client Hints are exposed — a spoofed UA' };
+            const brand = d.brands.find(b => /chrom|edge|opera|brave/i.test(b.brand) && !/not.?a.?brand/i.test(b.brand));
+            const uaMajor = (/(?:HeadlessChrome|Chrome)\/(\d+)/.exec(UA) || [])[1];
+            if (brand && uaMajor && Math.abs(Number(brand.version) - Number(uaMajor)) > 1)
+                return { status: 'warn', value: `UA ${uaMajor} · hints ${brand.version}`, detail: 'The major version differs between the UA and Client Hints — a UA override is likely' };
+            if (d.mobile !== /Mobile|Android/.test(UA))
+                return { status: 'warn', value: `hints mobile=${d.mobile}`, detail: 'Client Hints and the UA disagree about being a mobile device' };
+            return { status: 'pass', value: brand ? `${brand.brand} ${brand.version}` : 'consistent', detail: 'The UA string and Client Hints agree' };
+        },
+    },
+    {
+        key: 'window-geometry',
+        name: 'Window Geometry',
+        desc: 'Window, viewport and screen sizes — automation often renders a viewport bigger than its screen (headless defaults to an 800 × 600 screen)',
+        weight: 2,
+        run() {
+            const ow = window.outerWidth, oh = window.outerHeight, iw = window.innerWidth, ih = window.innerHeight;
+            const sw = screen.width, sh = screen.height;
+            const value = `window ${ow} × ${oh} · screen ${sw} × ${sh}`;
+            if (!ow || !oh) return { status: 'fail', value, detail: 'A zero-size window, as reported by older headless Chrome' };
+            // 15% slack: zooming out also makes the CSS viewport larger than the window.
+            if (iw > sw * 1.15 || ih > sh * 1.15) return { status: 'warn', value, detail: 'The page viewport is larger than the screen — typical of headless or emulated browsers (or a zoomed-out page)' };
+            if (iw > ow * 1.15 || ih > oh * 1.15) return { status: 'warn', value, detail: 'The viewport is larger than the window itself — typical of emulated browsers (or a zoomed-out page)' };
+            if (sw === 800 && sh === 600) return { status: 'warn', value, detail: "An 800 × 600 screen is headless Chrome's default" };
+            if (IS_HANDHELD) return { status: 'pass', value, detail: 'A full-screen browser is normal on phones and tablets' };
+            return { status: 'pass', value, detail: 'The window fits the screen, as in a normal browser' };
         },
     },
     {
@@ -286,22 +348,27 @@ const PASSIVE = [
 
 // ── BEHAVIORAL STATE ─────────────────────────────────────────────────
 
+// Behavioral signals wait this long for input before concluding there is none.
+const COLLECT_MS = 8000;
 const pts = [];
-let hasPointer = false;
+let interacted = false;
+let startedAt = performance.now();
 const bCards = {};
-const allMeta = []; // { weight, getStatus }
+const allMeta = []; // { name, weight, decisive, getStatus }
 
-document.addEventListener('mousemove', e => {
-    hasPointer = true;
-    pts.push({ x: e.clientX, y: e.clientY });
+// Pointer events cover mouse, pen and touch; key, wheel and taps also count as a person being there.
+function addPoint(x, y) {
+    interacted = true;
+    pts.push({ x, y });
     if (pts.length > 200) pts.shift();
     scheduleUpdate();
-}, { passive: true });
-
-document.addEventListener('touchmove', () => {
-    hasPointer = true;
-    scheduleUpdate();
-}, { passive: true });
+}
+document.addEventListener('pointermove', e => { if (e.pointerType !== 'touch') addPoint(e.clientX, e.clientY); }, { passive: true });
+// A swipe that scrolls the page cancels its pointer events, but touchmove keeps firing.
+document.addEventListener('touchmove', e => { const t = e.touches[0]; if (t) addPoint(t.clientX, t.clientY); }, { passive: true });
+for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+    document.addEventListener(type, () => { interacted = true; scheduleUpdate(); }, { passive: true });
+}
 
 let _lastUpdate = 0;
 function scheduleUpdate() {
@@ -327,12 +394,15 @@ function calcEntropy() {
 }
 
 function updateBehavioral() {
+    const waiting = performance.now() - startedAt < COLLECT_MS;
     const pCard = bCards['pointer-activity'];
     if (pCard) {
-        if (hasPointer) {
-            patchCard(pCard, 'pass', 'detected', 'Pointer activity confirms an interactive session');
+        if (interacted) {
+            patchCard(pCard, 'pass', 'detected', 'Mouse, touch or keyboard input confirms an interactive session');
+        } else if (waiting) {
+            patchCard(pCard, 'pending', 'waiting…', 'Move the mouse, scroll, tap or press a key');
         } else {
-            patchCard(pCard, 'fail', 'none', 'No pointer movement detected');
+            patchCard(pCard, 'fail', 'none', `No mouse, touch or keyboard input in the first ${COLLECT_MS / 1000} seconds`);
         }
     }
 
@@ -340,7 +410,8 @@ function updateBehavioral() {
     if (eCard) {
         const e = calcEntropy();
         if (e === null) {
-            patchCard(eCard, 'pending', 'collecting…', 'Move your mouse for a few seconds');
+            if (waiting || interacted) patchCard(eCard, 'pending', 'collecting…', 'Move your mouse (or drag a finger) for a few seconds');
+            else patchCard(eCard, 'skip', 'no movement', 'Nothing to measure without pointer movement (not scored)');
         } else {
             const score = Math.round(e * 100);
             if (e > 0.4) {
@@ -356,13 +427,17 @@ function updateBehavioral() {
     refreshScore();
 }
 
+// 'skip' = nothing to measure: shown, but left out of the score like 'pending'.
+const BADGE_CLASS = { skip: 'pending' };
+const badgeLabel = (status) => ({ pending: 'Collecting', skip: 'N/A' })[status] || status.toUpperCase();
+
 function patchCard(card, status, value, detail) {
-    card.className = `sig-card ${status}`;
+    card.className = `sig-card ${BADGE_CLASS[status] || status}`;
     card._bsiStatus = status;
     const badge = card.querySelector('.sig-badge');
     const valEl = card.querySelector('.sig-value');
     const detEl = card.querySelector('.sig-detail');
-    if (badge) { badge.className = `sig-badge badge-${status}`; badge.textContent = status === 'pending' ? 'Collecting' : status.toUpperCase(); }
+    if (badge) { badge.className = `sig-badge badge-${BADGE_CLASS[status] || status}`; badge.textContent = badgeLabel(status); }
     if (valEl) valEl.textContent = value;
     if (detEl) detEl.textContent = detail;
 }
@@ -376,24 +451,30 @@ const VERDICTS = [
     { min:  0, label: 'Bot-like',     color: '#ef4444' },
 ];
 
+const AUTOMATED = { label: 'Automated', color: '#ef4444' };
+
 function refreshScore() {
-    let earned = 0, maxPts = 0, pass = 0, warn = 0, fail = 0;
-    for (const { weight, getStatus } of allMeta) {
+    let earned = 0, maxPts = 0, pass = 0, warn = 0, fail = 0, definitive = null;
+    for (const { name, weight, decisive, getStatus } of allMeta) {
         const s = getStatus();
-        if (s === 'pending') continue;
+        if (s === 'pending' || s === 'skip') continue;
         maxPts += weight;
         if      (s === 'pass') { earned += weight;     pass++; }
         else if (s === 'warn') { earned += weight / 2; warn++; }
-        else if (s === 'fail') {                        fail++; }
+        else if (s === 'fail') {                        fail++; if (decisive && !definitive) definitive = name; }
     }
-    const pct = maxPts ? Math.round((earned / maxPts) * 100) : 0;
-    const v   = VERDICTS.find(x => pct >= x.min) || VERDICTS[VERDICTS.length - 1];
+    let pct = maxPts ? Math.round((earned / maxPts) * 100) : 0;
+    // One conclusive tell outweighs any number of ordinary-looking signals.
+    if (definitive) pct = Math.min(pct, 10);
+    const v = definitive ? AUTOMATED : VERDICTS.find(x => pct >= x.min) || VERDICTS[VERDICTS.length - 1];
 
     document.getElementById('score-num').textContent     = pct;
     const vEl = document.getElementById('score-verdict');
     vEl.textContent = v.label;
     vEl.style.color = v.color;
-    document.getElementById('score-sub').textContent    = `${pass + warn + fail} signals checked`;
+    document.getElementById('score-sub').textContent    = definitive
+        ? `Definitive signal failed: ${definitive}`
+        : `${pass + warn + fail} signals checked`;
     document.getElementById('score-tally').textContent  = `${pass} pass · ${warn} warn · ${fail} fail`;
 
     const bar = document.getElementById('score-bar-fill');
@@ -410,12 +491,12 @@ function refreshScore() {
 
 function makeCard(name, desc, result) {
     const d = document.createElement('div');
-    d.className    = `sig-card ${result.status}`;
+    d.className    = `sig-card ${BADGE_CLASS[result.status] || result.status}`;
     d._bsiStatus   = result.status;
     d.innerHTML =
         `<div class="sig-head">` +
             `<span class="sig-name">${name}</span>` +
-            `<span class="sig-badge badge-${result.status}">${result.status === 'pending' ? 'Collecting' : result.status.toUpperCase()}</span>` +
+            `<span class="sig-badge badge-${BADGE_CLASS[result.status] || result.status}">${badgeLabel(result.status)}</span>` +
         `</div>` +
         `<div class="sig-value"></div>` +
         `<div class="sig-detail"></div>` +
@@ -429,7 +510,8 @@ function makeCard(name, desc, result) {
 
 function run() {
     pts.length = 0;
-    hasPointer = false;
+    interacted = false;
+    startedAt = performance.now();
     allMeta.length = 0;
     Object.keys(bCards).forEach(k => delete bCards[k]);
 
@@ -449,14 +531,14 @@ function run() {
         const card = makeCard(sig.name, sig.desc, res);
         pGrid.appendChild(card);
         const captured = card;
-        allMeta.push({ weight: sig.weight, getStatus: () => captured._bsiStatus });
+        allMeta.push({ name: sig.name, weight: sig.weight, decisive: !!sig.decisive, getStatus: () => captured._bsiStatus });
     }
 
     // Behavioral
     const bGrid = document.getElementById('behavioral-grid');
     bGrid.innerHTML = '';
     const bDefs = [
-        { key: 'pointer-activity', name: 'Pointer Activity', desc: 'Detects any mouse or touch movement — absent in most headless sessions', weight: 2 },
+        { key: 'pointer-activity', name: 'Pointer Activity', desc: 'Any mouse, touch, scroll or keyboard input — absent in most scripted sessions', weight: 2 },
         { key: 'mouse-entropy',    name: 'Movement Entropy', desc: 'Measures irregularity of mouse path — human hands curve; bots often move in straight lines', weight: 1 },
     ];
     for (const b of bDefs) {
@@ -465,22 +547,24 @@ function run() {
         bCards[b.key] = card;
         bGrid.appendChild(card);
         const captured = card;
-        allMeta.push({ weight: b.weight, getStatus: () => captured._bsiStatus });
+        allMeta.push({ name: b.name, weight: b.weight, decisive: false, getStatus: () => captured._bsiStatus });
     }
 
     // Env bar
     document.getElementById('env-bar').textContent = `UA  ${navigator.userAgent}`;
 
-    refreshScore();
+    updateBehavioral();
 }
 
-document.getElementById('btn-rescan').addEventListener('click', run);
+// Re-evaluate the behavioral cards every second for 30 s after each scan, so they
+// resolve (or time out) even if nobody moves the mouse.
+let ticker = null;
+function startTicker() {
+    clearInterval(ticker);
+    let ticks = 0;
+    ticker = setInterval(() => { updateBehavioral(); if (++ticks >= 30) clearInterval(ticker); }, 1000);
+}
+document.getElementById('btn-rescan').addEventListener('click', () => { run(); startTicker(); });
 run();
-
-// Auto-tick behavioral for 30 s in case user doesn't move the mouse right away
-let ticks = 0;
-const ticker = setInterval(() => {
-    updateBehavioral();
-    if (++ticks >= 15) clearInterval(ticker);
-}, 2000);
+startTicker();
 </script>
