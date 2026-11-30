@@ -18,13 +18,12 @@
 //           GET amc/file?amc=id&url=…            one of those files (AMC's own hosts only)
 //           GET amfi/isin?isins=a,b              ISIN -> AMFI scheme code (from AMFI's NAVAll.txt)
 //           POST amfi/match {rows}               statement rows without ISINs -> scheme codes, by NAV on the row's date
-//           GET/POST dashboard, GET/POST scorecard   the SIP dashboard's positions; scorecard settings
+//           GET/POST dashboard                   the SIP dashboard's positions
 // Master:   GET access, POST access/grant | access/revoke | access/dismiss {email}
 import { LIMITS, fetchSchemeHistory, readJson, runChecks, validatePortfolio } from './core.js';
 import { HOLDINGS_LIMITS, validateAnalyzerSettings, validateHoldings } from './analyzer.js';
 import { AMCS, adapterFor, downloadFile, unsupportedReason } from './amc.js';
 import { parseNavAll, validateDashboard, matchStatementRows } from './portfolio-import.js';
-import { validateScorecard } from './metrics.js';
 import {
   dismissRequest, endSession, getAccess, grantAccess, isAdmin, requestAccess, requestLink, revokeAccess,
   sessionCookie, sessionUser, verifyLink,
@@ -230,13 +229,13 @@ export async function handle({ request, env, params, waitUntil }, { mailer, fetc
       });
       return json({ matches });
     }
-    // Per-user documents for the dashboard and the scorecard.
-    for (const [name, validate, empty] of [['dashboard', validateDashboard, { positions: [], exitMarks: {}, asOf: null, source: '', portfolioXirr: null }], ['scorecard', validateScorecard, null]]) {
-      if (resource !== name || sub) continue;
-      const key = `${name}:${user}`;
-      if (method === 'GET') return json(await readJson(env.MF_KV, key, empty || validate({})));
+    // The SIP dashboard's saved positions (one document per user). Documents saved
+    // before XIRR was dropped are passed through validateDashboard, which ignores it.
+    if (resource === 'dashboard' && !sub) {
+      const key = `dashboard:${user}`;
+      if (method === 'GET') return json(validateDashboard(await readJson(env.MF_KV, key, {})));
       if (method === 'POST') {
-        const doc = validate(await body(request));
+        const doc = validateDashboard(await body(request));
         await env.MF_KV.put(key, JSON.stringify(doc));
         return json(doc);
       }

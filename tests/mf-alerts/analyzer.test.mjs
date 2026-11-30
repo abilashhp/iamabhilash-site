@@ -27,19 +27,37 @@ test('NAV series: oldest first, one point per date, bad points dropped', () => {
   assert.deepEqual(s.map((p) => p.nav), [10, 12]);
 });
 
-test('rolling CAGR uses the NAV on or just before each anniversary and the real elapsed time', () => {
+test('rolling CAGR: same calendar date N years back, last NAV on or before it, over exactly N years', () => {
   const s = navSeries(weekdayHistory(0.12));
   for (const years of [1, 3, 5]) {
     const r = rollingReturns(s, years);
     assert.ok(r.length > 100);
-    for (const p of r) near(p.r, 0.12, 1e-9);
-    assert.ok(r[0].t - s[0].t >= years * 365.25 * DAY - 7 * DAY);
+    for (const p of r) {
+      const end = new Date(p.t);
+      const start = Date.UTC(end.getUTCFullYear() - years, end.getUTCMonth(), Math.min(end.getUTCDate(), 28 + (end.getUTCMonth() === 1 ? 0 : 3)));
+      const base = s.filter((q) => q.t <= start).pop();
+      near(p.r, Math.pow(s.find((q) => q.t === p.t).nav / base.nav, 1 / years) - 1, 1e-12);
+    }
   }
   // A gap longer than maxGapDays (fund paused) yields no window there.
   const gappy = s.filter((p) => p.t < Date.UTC(2019, 0, 1) || p.t > Date.UTC(2019, 2, 1));
   const r1 = rollingReturns(gappy, 1);
   assert.ok(!r1.some((p) => p.t > Date.UTC(2020, 0, 8) && p.t < Date.UTC(2020, 1, 25)));
   assert.deepEqual(rollingReturns(s.slice(0, 100), 1), []);
+});
+
+test('rolling CAGR uses the anniversary NAV itself, not the trading day before (March 2020)', () => {
+  // ICICI Prudential Large Cap Direct (AMFI): 34.43 on Fri 20-Mar-2020, 30.12 on Mon 23-Mar-2020.
+  const s = navSeries([
+    { date: '20-03-2020', nav: '34.43' }, { date: '23-03-2020', nav: '30.12' },
+    { date: '22-03-2021', nav: '50.10' }, { date: '23-03-2021', nav: '50.00' },
+    { date: '01-03-2024', nav: '80' }, { date: '01-03-2025', nav: '88' }, // a Saturday: no NAV that day
+    { date: '28-02-2023', nav: '60' }, { date: '29-02-2024', nav: '66' },
+  ]);
+  const r = new Map(rollingReturns(s, 1).map((p) => [new Date(p.t).toISOString().slice(0, 10), p.r]));
+  near(r.get('2021-03-23'), 50 / 30.12 - 1, 1e-12); // was 50 / 34.43 - 1 with a 365.25-day step: ~21 points lower
+  near(r.get('2024-02-29'), 66 / 60 - 1, 1e-12);    // 29 Feb starts on 28 Feb
+  near(r.get('2025-03-01'), 88 / 80 - 1, 1e-12);
 });
 
 test('rolling stats: spread, share positive, share beating a benchmark on the same dates', () => {

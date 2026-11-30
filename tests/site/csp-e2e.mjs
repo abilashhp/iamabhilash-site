@@ -32,8 +32,6 @@ const PAGES = [
   ['/tools/mf-alerts/', 1500],
   ['/tools/mf-dashboard/', 1500],
   ['/tools/mf-analyzer/', 1500],
-  ['/tools/mf-scorecard/', 1500],
-  ['/tools/mf-stp/', 1500],
   ['/invite/', 1500],
   ['/invite-card/', 1500, `document.getElementById('dlBtn').click();`, 8000],
   ['/invite-card-kn/', 1500, `document.getElementById('dlBtn')?.click();`, 8000],

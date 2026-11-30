@@ -1,5 +1,5 @@
 // SIP portfolio dashboard: reading a CAS (Consolidated Account Statement from
-// CAMS / KFintech) or a CSV into fund positions, XIRR, and the exit-flag rules.
+// CAMS / KFintech) or a CSV into fund positions, and the exit-flag rules.
 //
 // The CAS PDF is opened in the browser (pdf.js, with the user's password) and
 // turned into text lines; parseCasLines() works on those lines, following the
@@ -138,47 +138,6 @@ export function parseSummaryLines(lines) {
   return out;
 }
 
-// ---------- XIRR ----------
-// cashflows: [{ t (ms), amount }] — outflows negative. Newton's method with a
-// bisection fallback. Returns the annual rate, or null.
-export function xirr(cashflows) {
-  const cf = cashflows.filter((c) => Number.isFinite(c.amount) && c.amount !== 0);
-  if (cf.length < 2 || !cf.some((c) => c.amount < 0) || !cf.some((c) => c.amount > 0)) return null;
-  const t0 = Math.min(...cf.map((c) => c.t));
-  const yrs = cf.map((c) => (c.t - t0) / (365 * 86400000));
-  const f = (r) => cf.reduce((a, c, i) => a + c.amount / Math.pow(1 + r, yrs[i]), 0);
-  const df = (r) => cf.reduce((a, c, i) => a - yrs[i] * c.amount / Math.pow(1 + r, yrs[i] + 1), 0);
-  let r = 0.1;
-  for (let i = 0; i < 50; i++) {
-    const v = f(r), d = df(r);
-    if (!Number.isFinite(v) || !Number.isFinite(d) || d === 0) break;
-    const next = r - v / d;
-    if (Math.abs(next - r) < 1e-9) return next > -0.9999 ? next : null;
-    r = next;
-    if (r <= -0.9999) break;
-  }
-  let lo = -0.9999, hi = 10;
-  if (f(lo) * f(hi) > 0) return null;
-  for (let i = 0; i < 200; i++) { const mid = (lo + hi) / 2; if (f(lo) * f(mid) <= 0) hi = mid; else lo = mid; }
-  return (lo + hi) / 2;
-}
-
-// A scheme's money flows for XIRR: purchases out, redemptions in, value today.
-// Only meaningful when the statement starts from a zero balance.
-export function schemeCashflows(s) {
-  if (s.open && s.open > 0.001) return null;
-  const cf = [];
-  for (const t of s.transactions) {
-    if (t.amount === null || !t.date) continue;
-    const when = Date.parse(t.date);
-    if (t.units > 0) cf.push({ t: when, amount: -Math.abs(t.amount) });
-    else if (t.units < 0) cf.push({ t: when, amount: Math.abs(t.amount) });
-    else if (/stamp|stt|tds/i.test(t.description)) cf.push({ t: when, amount: -Math.abs(t.amount) });
-  }
-  if (s.value && (s.valueDate || s.navDate)) cf.push({ t: Date.parse(s.valueDate || s.navDate), amount: s.value });
-  return cf;
-}
-
 // The current monthly SIP: the latest "Systematic"/"SIP" purchase, if it's
 // within 45 days of the statement's end.
 export function activeSip(s, endDate) {
@@ -256,7 +215,6 @@ export function validateDashboard(input) {
     const cu = num(p.costUnits, 'Units with a known cost', schemeName);
     if (cu !== null && out.cost !== null) out.costUnits = cu;
     if (!(out.units > 0) && !(out.value > 0)) throw new Error(`${schemeName}: needs units or a value.`);
-    if (p.xirr !== null && p.xirr !== undefined && p.xirr !== '') { const x = Number(p.xirr); if (Number.isFinite(x) && Math.abs(x) < 100) out.xirr = x; }
     return out;
   });
   const marks = {};
@@ -265,7 +223,6 @@ export function validateDashboard(input) {
     positions,
     exitMarks: marks,
     asOf: /^\d{4}-\d{2}-\d{2}$/.test(String(input.asOf || '')) ? input.asOf : null,
-    portfolioXirr: Number.isFinite(Number(input.portfolioXirr)) && input.portfolioXirr !== null && input.portfolioXirr !== '' && Math.abs(Number(input.portfolioXirr)) < 100 ? Number(input.portfolioXirr) : null,
     source: String(input.source || '').slice(0, 80),
   };
 }

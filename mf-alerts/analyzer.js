@@ -12,7 +12,6 @@
 import { parseNavDate } from './core.js';
 
 const DAY_MS = 86400000;
-const YEAR_MS = 365.25 * DAY_MS;
 
 // ---------- NAV series & rolling returns ----------
 
@@ -27,22 +26,28 @@ export function navSeries(data) {
   return [...byT.entries()].sort((a, b) => a[0] - b[0]).map(([t, nav]) => ({ t, nav }));
 }
 
-// Rolling CAGR over `years` for every date that has a NAV `years` earlier.
-// The start is the last NAV on or before the exact anniversary, as long as it
-// is within `maxGapDays` of it (NAVs skip weekends and holidays); the CAGR uses
-// the real elapsed time. Returns [{ t, r }] with r as a fraction (0.12 = 12%).
+// Rolling CAGR, the way AMFI-data calculators (Value Research, Morningstar,
+// advisorkhoj…) compute it: one window ending on each NAV date, starting on the
+// same calendar date `years` earlier (29 Feb -> 28 Feb), priced at the last NAV
+// on or before that date (markets shut on weekends and holidays), and annualised
+// over exactly `years` years. A start more than maxGapDays after the last NAV
+// before it (a pause in the data) gives no window. Returns [{ t, r }], r as a
+// fraction (0.12 = 12%).
+// (Stepping back 365.25 days instead lands 6 hours before the anniversary, so it
+// took the previous trading day's NAV: harmless on calm days, but up to ~25
+// points off on 1-year windows around a crash.)
 export function rollingReturns(series, years, { maxGapDays = 7 } = {}) {
   const out = [];
-  const span = years * YEAR_MS;
   let j = 0;
   for (let i = 0; i < series.length; i++) {
-    const target = series[i].t - span;
-    if (target < series[0].t - maxGapDays * DAY_MS) continue;
-    while (j + 1 < series.length && series[j + 1].t <= target) j++;
+    const end = new Date(series[i].t);
+    const y = end.getUTCFullYear() - years, mo = end.getUTCMonth();
+    const start = Math.min(Date.UTC(y, mo, end.getUTCDate()), Date.UTC(y, mo + 1, 0)); // clamp 29 Feb
+    if (start < series[0].t) continue;
+    while (j + 1 < series.length && series[j + 1].t <= start) j++;
     const base = series[j];
-    if (base.t > target || target - base.t > maxGapDays * DAY_MS) continue;
-    const r = Math.pow(series[i].nav / base.nav, YEAR_MS / (series[i].t - base.t)) - 1;
-    out.push({ t: series[i].t, r });
+    if (start - base.t > maxGapDays * DAY_MS) continue;
+    out.push({ t: series[i].t, r: Math.pow(series[i].nav / base.nav, 1 / years) - 1 });
   }
   return out;
 }

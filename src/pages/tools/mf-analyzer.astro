@@ -46,17 +46,22 @@ import MfNav from '../../components/MfNav.astro';
             <div class="cardhead">
                 <div>
                     <h2>Rolling returns</h2>
-                    <p class="hint" id="rollHint">Annualised return over every rolling window, from daily NAVs (already net of expenses).</p>
+                    <p class="hint" id="rollHint">Annualised return (CAGR) over every rolling window: one ending on each NAV date, starting on the same date N years earlier (or the last NAV before it, for holidays). This is the standard convention, so figures match other AMFI-based calculators for the same plan and period. NAVs are AMFI's official ones (via mfapi.in), already net of expenses.</p>
+                </div>
+                <div class="segs">
+                <div class="seg" role="group" aria-label="Period">
+                    <button type="button" data-period="common" title="Only windows every line on the chart has: a fair comparison between funds">Common period</button><button type="button" data-period="full" title="Each fund over its whole NAV history, as most calculators show it">Each fund's full history</button>
                 </div>
                 <div class="seg" role="group" aria-label="Rolling window">
                     <button type="button" data-win="1">1 year</button><button type="button" data-win="3">3 years</button><button type="button" data-win="5">5 years</button>
+                </div>
                 </div>
             </div>
             <div class="legend" id="legend"></div>
             <div class="chartbox"><canvas id="rollChart" aria-label="Rolling returns over time"></canvas></div>
             <p class="foot" id="rollPeriod"></p>
             <div class="scroll"><table class="tbl" id="rollTable">
-                <thead><tr><th>Fund</th><th class="num">Median</th><th class="num">Worst</th><th class="num">Best</th><th class="num">Positive</th><th class="num">Beat Nifty 50</th><th class="num">Latest</th></tr></thead>
+                <thead><tr><th>Fund</th><th class="num">Average</th><th class="num">Median</th><th class="num">Worst</th><th class="num">Best</th><th class="num">Positive</th><th class="num">Beat Nifty 50</th><th class="num">Latest</th></tr></thead>
                 <tbody></tbody>
             </table></div>
         </section>
@@ -145,7 +150,7 @@ const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b'];
 const BENCH_COLOR = '#94a3b8';
 const MAX_CHART_CANDIDATES = SERIES.length - 1;
 
-let portfolios = [], settings = null, win = 3;
+let portfolios = [], settings = null, win = 3, periodMode = 'common';
 const nav = new Map();      // code -> { series, category, name, error }
 let terRows = null, terError = '';
 let holdings = {};          // code -> { month, holdings: [...] }
@@ -242,17 +247,21 @@ function renderRolling() {
     const bench = rollingFor(BENCH.schemeCode);
     const cands = candidates().map((c, i) => ({ ...c, roll: rollingFor(c.schemeCode), color: i < MAX_CHART_CANDIDATES ? SERIES[i + 1] : null }));
 
-    // Common period: every series on the chart has a full window throughout.
+    // Period. Common: only windows every line on the chart has, so funds are compared like
+    // for like (the benchmark doesn't shorten it: its index fund only has data from 2013).
+    // Full: each fund over its whole history, as most calculators show it.
+    const full = periodMode === 'full';
     const named = [{ name: 'your portfolio blend', roll: blend }, ...cands.filter((c) => c.color).map((c) => ({ name: shortName(c.schemeName), roll: c.roll }))].filter((x) => x.roll.length);
     const shown = named.map((x) => x.roll);
-    const from = Math.max(...shown.map((s) => s[0].t), bench.length ? bench[0].t : -Infinity);
-    const limiter = named.find((x) => x.roll[0].t === from && (!bench.length || from > bench[0].t));
-    const to = Math.min(...shown.map((s) => s[s.length - 1].t), bench.length ? bench[bench.length - 1].t : Infinity);
-    const hasPeriod = shown.length && from < to;
+    const starts = shown.map((s) => s[0].t), ends = shown.map((s) => s[s.length - 1].t);
+    const from = full ? Math.min(...starts) : Math.max(...starts);
+    const to = full ? Math.max(...ends) : Math.min(...ends);
+    const limiter = !full && named.length > 1 ? named.find((x) => x.roll[0].t === from) : null;
+    const hasPeriod = shown.length > 0 && from < to;
 
-    // Chart: one shared date grid (the benchmark's dates, else the blend's), weekly.
-    const gridSrc = (bench.length ? bench : blend).filter((p) => p.t >= from && p.t <= to);
-    const grid = gridSrc.filter((_, i) => i % 5 === 0 || i === gridSrc.length - 1).map((p) => p.t);
+    // Chart: one shared, roughly weekly date grid across every line in the period.
+    const allDates = [...new Set([...shown, bench].flatMap((r) => r.map((p) => p.t)))].filter((t) => t >= from && t <= to).sort((a, b) => a - b);
+    const grid = allDates.filter((_, i) => i % 5 === 0 || i === allDates.length - 1);
     const onGrid = (roll) => { const m = new Map(roll.map((p) => [p.t, p.r])); return grid.map((t) => ({ x: t, y: m.has(t) ? m.get(t) * 100 : null })); };
     const datasets = [];
     if (blend.length) datasets.push({ label: `${portfolio()?.name || 'Your portfolio'} (blend)`, short: 'Your portfolio', data: onGrid(blend), borderColor: SERIES[0], backgroundColor: SERIES[0] });
@@ -262,28 +271,41 @@ function renderRolling() {
 
     $('legend').innerHTML = datasets.map((d) => `<span class="lg"><i style="background:${esc(d.borderColor)}" class="${d.bench ? 'dash' : ''}"></i>${esc(d.label)}</span>`).join('')
         + (cands.length > MAX_CHART_CANDIDATES ? `<span class="lg muted">Chart shows the first ${MAX_CHART_CANDIDATES} candidates; all are in the table.</span>` : '');
-    $('rollPeriod').textContent = hasPeriod
-        ? `${win}-year windows ending ${dmy(from)} to ${dmy(to)} — the period every line has data for${limiter ? ` (set by ${limiter.name}, whose NAV history starts ${monYr(nav.get(String(candidates().find((c) => shortName(c.schemeName) === limiter.name)?.schemeCode))?.series[0]?.t ?? limiter.roll[0].t)})` : ''}. Table figures use the same period.${left.length ? ` Blend leaves out (history too short or no weight): ${left.join(', ')}.` : ''}`
-        : `Not enough NAV history for ${win}-year windows yet.`;
+    const leftOut = left.length ? ` Blend leaves out (history too short or no weight): ${left.join(', ')}.` : '';
+    $('rollPeriod').textContent = !hasPeriod ? `Not enough NAV history for ${win}-year windows yet.`
+        : full ? `${win}-year windows over each fund's own full history; every row shows the window dates it used. To compare with another calculator, pick the same plan (Direct or Regular, Growth) and the same dates there.${leftOut}`
+        : `${win}-year windows ending ${dmy(from)} to ${dmy(to)}: the period every line on the chart has data for${limiter ? ` (set by ${limiter.name}, whose first ${win}-year window ends ${dmy(limiter.roll[0].t)})` : ''}. Table figures use the same period; a row that starts later shows its own dates.${leftOut}`;
 
-    // Table (also the chart's table view): same period for every row that covers it.
-    const row = (label, sub, roll, cls = '', isBench = false) => {
+    // Table (also the chart's table view). Common: the same period for every row that
+    // covers it. Full: each row over its own history. Window dates are shown whenever a
+    // row's period isn't the common one.
+    const newest = Math.max(0, ...[...nav.values()].map((n) => (n.series && n.series.length ? n.series[n.series.length - 1].t : 0)));
+    const row = (label, sub, roll, cls = '', { isBench = false, code = null } = {}) => {
         const covers = roll.length && roll[0].t <= from && roll[roll.length - 1].t >= to;
-        const st = roll.length ? rollingStats(roll, covers && hasPeriod ? { from, to, benchmark: bench } : { benchmark: bench }) : null;
-        const own = st && !(covers && hasPeriod) ? `<div class="small warn">own period: windows ending ${esc(dmy(st.from))} – ${esc(dmy(st.to))}</div>` : '';
-        return `<tr class="${esc(cls)}"><td><div class="fname">${esc(label)}</div><div class="fmeta">${esc(sub)}</div>${own}</td>`
-            + (st ? `<td class="num">${esc(pct(st.median))}</td><td class="num ${esc(st.min < 0 ? 'neg' : '')}">${esc(pct(st.min))}</td><td class="num">${esc(pct(st.max))}</td><td class="num">${esc(pct(st.positive, 0))}</td><td class="num">${esc(st.beat === null || isBench ? '—' : pct(st.beat, 0))}</td><td class="num">${esc(pct(st.latest))}</td>`
-                : `<td colspan="6" class="small">Not enough history for ${esc(win)}-year windows.</td>`) + '</tr>';
+        const common = !full && covers && hasPeriod;
+        const st = roll.length ? rollingStats(roll, common ? { from, to, benchmark: bench } : { benchmark: bench }) : null;
+        const notes = [];
+        if (st && !common) notes.push(`<div class="small ${full ? '' : 'warn'}">windows ending ${esc(dmy(st.from))} – ${esc(dmy(st.to))}</div>`);
+        // A plan that stopped publishing NAVs (old institutional/bonus plans share names with live ones).
+        const series = code ? nav.get(String(code))?.series : null;
+        const last = series && series.length ? series[series.length - 1].t : null;
+        if (last && newest - last > 30 * 86400000) notes.push(`<div class="small warn">NAV stopped updating on ${esc(dmy(last))}: a closed or merged plan? Pick the active Direct or Regular Growth plan.</div>`);
+        return `<tr class="${esc(cls)}"><td><div class="fname">${esc(label)}</div><div class="fmeta">${esc(sub)}</div>${notes.join('')}</td>`
+            + (st ? `<td class="num">${esc(pct(st.mean))}</td><td class="num">${esc(pct(st.median))}</td><td class="num ${esc(st.min < 0 ? 'neg' : '')}">${esc(pct(st.min))}</td><td class="num">${esc(pct(st.max))}</td><td class="num">${esc(pct(st.positive, 0))}</td><td class="num">${esc(st.beat === null || isBench ? '—' : pct(st.beat, 0))}</td><td class="num">${esc(pct(st.latest))}</td>`
+                : `<td colspan="7" class="small">Not enough history for ${esc(win)}-year windows.</td>`) + '</tr>';
     };
     const cat = (code) => { const c = nav.get(code)?.category; return c ? c.label : ''; };
+    // Direct vs Regular matters (~0.5–1 point a year): always say which plan a row is.
+    const plan = (name) => splitFundName(name).plan;
     const rows = [row(`${portfolio()?.name || 'Your portfolio'} — blend`, `${withData.length} fund(s), ${settings && Object.keys(settings.weights).length ? 'your weights' : 'equal weights'}`, blend, 'blend')];
-    for (const c of cands) rows.push(row(shortName(c.schemeName), ['Candidate', cat(c.schemeCode)].filter(Boolean).join(' · '), c.roll, 'cand'));
-    rows.push(row('Nifty 50', 'Benchmark (UTI Nifty 50 Index Fund, Direct)', bench, 'benchrow', true));
-    rows.push(`<tr class="grp"><td colspan="7">Funds in your portfolio</td></tr>`);
-    for (const f of funds) rows.push(isLive(f.schemeCode) ? row(shortName(f.schemeName), cat(f.schemeCode), rollingFor(f.schemeCode))
-        : `<tr><td><div class="fname">${esc(shortName(f.schemeName))}</div><div class="fmeta">${esc(cat(f.schemeCode))}</div></td><td colspan="6" class="small">${esc(nav.get(f.schemeCode)?.error ? 'NAV unavailable' : 'Not updating — merged or closed?')}</td></tr>`);
+    for (const c of cands) rows.push(row(shortName(c.schemeName), ['Candidate', plan(c.schemeName), cat(c.schemeCode)].filter(Boolean).join(' · '), c.roll, 'cand', { code: c.schemeCode }));
+    rows.push(row('Nifty 50', 'Benchmark (UTI Nifty 50 Index Fund, Direct)', bench, 'benchrow', { isBench: true }));
+    rows.push(`<tr class="grp"><td colspan="8">Funds in your portfolio</td></tr>`);
+    for (const f of funds) rows.push(isLive(f.schemeCode) ? row(shortName(f.schemeName), [plan(f.schemeName), cat(f.schemeCode)].filter(Boolean).join(' · '), rollingFor(f.schemeCode), '', { code: f.schemeCode })
+        : `<tr><td><div class="fname">${esc(shortName(f.schemeName))}</div><div class="fmeta">${esc(cat(f.schemeCode))}</div></td><td colspan="7" class="small">${esc(nav.get(f.schemeCode)?.error ? 'NAV unavailable' : 'Not updating — merged or closed?')}</td></tr>`);
     $('rollTable').querySelector('tbody').innerHTML = rows.join('');
     document.querySelectorAll('[data-win]').forEach((b) => b.classList.toggle('on', +b.dataset.win === win));
+    document.querySelectorAll('[data-period]').forEach((b) => b.classList.toggle('on', b.dataset.period === periodMode));
 }
 
 // Crosshair, and a short direct label at the end of each line (nudged apart).
@@ -462,6 +484,7 @@ async function refreshData() {
 
 $('portfolioSel').addEventListener('change', (e) => { settings.portfolioId = e.target.value; saveSettings(); refreshData(); });
 document.querySelectorAll('[data-win]').forEach((b) => b.addEventListener('click', () => { win = +b.dataset.win; renderRolling(); }));
+document.querySelectorAll('[data-period]').forEach((b) => b.addEventListener('click', () => { periodMode = b.dataset.period; renderRolling(); }));
 $('weights').addEventListener('change', (e) => {
     const code = e.target.dataset.w;
     if (!code) return;
@@ -699,6 +722,7 @@ details summary { cursor: pointer; font-size: 0.8rem; color: #cbd5e1; margin-top
 .wrow { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 0.8rem; color: #cbd5e1; }
 .wrow input { width: 70px; padding: 4px 8px; text-align: right; }
 .cardhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.segs { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .seg { display: inline-flex; border: 1px solid #334155; border-radius: 8px; overflow: hidden; }
 .seg button { background: #0f172a; border: 0; color: #cbd5e1; padding: 6px 12px; font: inherit; font-size: 0.8rem; cursor: pointer; }
 .seg button + button { border-left: 1px solid #334155; }

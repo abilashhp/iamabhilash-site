@@ -1,13 +1,11 @@
 // Run: npm test
-// SIP dashboard import (CAS / CSV / XIRR / exit flags), fund metrics & scorecard, STP planner.
+// SIP dashboard import (CAS / CSV / exit flags) and AMFI matching.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  parseCasLines, parseSummaryLines, cleanSchemeName, xirr, schemeCashflows, activeSip, parseHoldingsCsvRows,
+  parseCasLines, parseSummaryLines, cleanSchemeName, activeSip, parseHoldingsCsvRows,
   exitFlags, validateDashboard, parseNavAll, parseNum,
 } from '../../mf-alerts/portfolio-import.js';
-import { fundMetrics, monthlyReturns, maxDrawdown, scoreFunds, validateScorecard, SCORE_METRICS } from '../../mf-alerts/metrics.js';
-import { planStp, financialYear, validateStp } from '../../mf-alerts/stp.js';
 
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≈ ${b}`);
 
@@ -69,15 +67,8 @@ test('summary-style lines: units, NAV and value found by units × NAV ≈ value'
   assert.deepEqual([rows[0].isin, rows[0].units, rows[0].nav, rows[0].value, rows[0].cost], ['INF879O01027', 291, 96.5, 28081.5, 25000]);
 });
 
-test('XIRR, SIP detection and cash flows', () => {
-  // 1,000 in, 1,100 back a year later = 10%.
-  near(xirr([{ t: Date.UTC(2025, 0, 1), amount: -1000 }, { t: Date.UTC(2026, 0, 1), amount: 1100 }]), 0.1, 1e-4);
-  assert.equal(xirr([{ t: 0, amount: 100 }]), null);
-  const [pp, sbi] = parseCasLines(CAS).schemes;
-  const cf = schemeCashflows(pp);
-  assert.deepEqual(cf.map((c) => c.amount), [-10000, -0.5, -10000, -10000, 5000, 28081.5]);
-  assert.ok(xirr(cf) > 0);
-  assert.equal(schemeCashflows(sbi), null); // opening balance: not the whole history
+test('SIP detection: the latest SIP purchase, if recent', () => {
+  const [pp] = parseCasLines(CAS).schemes;
   assert.equal(activeSip(pp, '2026-10-31'), 10000);
   assert.equal(activeSip(pp, '2027-01-31'), null);
 });
@@ -112,10 +103,10 @@ test('AMFI NAVAll: ISIN -> scheme code, with and without Plan/Option columns', (
 
 test('saved dashboard keeps only fund-level figures', () => {
   const d = validateDashboard({ positions: [{ schemeCode: '122639', schemeName: 'PPFAS', units: 291, value: 28081.5, xirr: 0.14, pan: 'ABCDE1234F' }], exitMarks: { 122639: true, bad: true }, asOf: '2026-10-31', source: 'CAS' });
-  assert.deepEqual(d.positions, [{ schemeCode: '122639', schemeName: 'PPFAS', units: 291, value: 28081.5, cost: null, sip: null, xirr: 0.14 }]);
+  // XIRR is no longer kept (statements don't carry it), even from documents saved before.
+  assert.deepEqual(d.positions, [{ schemeCode: '122639', schemeName: 'PPFAS', units: 291, value: 28081.5, cost: null, sip: null }]);
   assert.deepEqual(d.exitMarks, { 122639: true });
-  assert.equal(d.portfolioXirr, null);
-  assert.equal(validateDashboard({ positions: [], portfolioXirr: 0.12 }).portfolioXirr, 0.12);
+  assert.equal('portfolioXirr' in validateDashboard({ positions: [], portfolioXirr: 0.12 }), false);
   assert.throws(() => validateDashboard({ positions: [{ schemeCode: 'x', schemeName: 'Y', units: 1 }] }), /needs an AMFI scheme code/);
   assert.throws(() => validateDashboard({ positions: [{ schemeCode: '1234', schemeName: 'Y' }] }), /needs units or a value/);
 });
@@ -128,71 +119,7 @@ function series(fn, { from = Date.UTC(2020, 0, 1), to = Date.UTC(2026, 10, 27) }
   for (let t = from; t <= to; t += DAY) { const wd = new Date(t).getUTCDay(); if (wd !== 0 && wd !== 6) out.push({ t, nav: fn(t) }); }
   return out;
 }
-test('metrics: CAGR, volatility, drawdown, beta/alpha, capture, consistency', () => {
-  const yrs = (t) => (t - Date.UTC(2020, 0, 1)) / (365.25 * DAY);
-  const bench = series((t) => 100 * Math.pow(1.10, yrs(t)) * (1 + 0.05 * Math.sin(yrs(t) * 12)));
-  // A fund that's the benchmark, levered 1.2x around its trend, plus 2% a year.
-  const fund = series((t) => 100 * Math.pow(1.122, yrs(t)) * (1 + 0.06 * Math.sin(yrs(t) * 12)));
-  const m = fundMetrics(fund, bench, { years: 3, rf: 0.065 });
-  assert.ok(m.enough && m.full);
-  const sl = fund.filter((p) => p.t >= m.from);
-  near(m.cagr, Math.pow(sl.at(-1).nav / sl[0].nav, 365.25 * DAY / (sl.at(-1).t - sl[0].t)) - 1, 1e-9);
-  near(m.beta, 1.2, 0.15);
-  assert.ok(m.alpha > 0 && m.sharpe > 0 && m.sortino > 0);
-  assert.ok(m.maxDrawdown < 0 && m.maxDrawdown > -0.2);
-  assert.ok(m.consistency > 0.5);
-  assert.ok(m.upCapture > 1 && m.downCapture > 1);
-  const self = fundMetrics(bench, bench, { years: 3 });
-  near(self.beta, 1, 1e-9); near(self.alpha, 0, 1e-9);
-  assert.equal(fundMetrics(fund.slice(-10), bench).enough, false);
-  assert.equal(fundMetrics(fund.slice(-400), bench, { years: 3 }).full, false);
-  assert.equal(monthlyReturns(series(() => 1, { from: Date.UTC(2026, 0, 1), to: Date.UTC(2026, 2, 31) })).length, 2);
-  near(maxDrawdown([{ nav: 100 }, { nav: 120 }, { nav: 90 }, { nav: 130 }]), -0.25);
-});
-
-test('scorecard: per-metric 0–100 scaling, direction, weights, missing values', () => {
-  const rows = [{ id: 'a', values: { sharpe: 1.2, ter: 0.5 } }, { id: 'b', values: { sharpe: 0.8, ter: 1.0 } }, { id: 'c', values: { sharpe: 1.0 } }];
-  const s = scoreFunds(rows, { sharpe: 1, ter: 1 }, SCORE_METRICS.filter((m) => ['sharpe', 'ter'].includes(m.key)));
-  assert.deepEqual(s.map((x) => Math.round(x.score)), [100, 0, 50]);
-  assert.equal(s[2].coverage, 0.5); // no TER: scored on Sharpe alone
-  const flat = scoreFunds([{ id: 'a', values: { sharpe: 1 } }, { id: 'b', values: { sharpe: 1 } }], { sharpe: 1 }, SCORE_METRICS.filter((m) => m.key === 'sharpe'));
-  assert.deepEqual(flat.map((x) => x.score), [50, 50]);
-  const v = validateScorecard({ candidates: [{ schemeCode: '154453', schemeName: 'Helios Flexi Cap' }], anchors: [{ schemeCode: 122639 }], weights: { sharpe: 30, bogus: 5 }, manual: { 154453: { aum: '3200', junk: 1 } }, years: 5, rf: '7' });
-  assert.deepEqual(v, { candidates: [{ schemeCode: '154453', schemeName: 'Helios Flexi Cap' }], anchors: [{ schemeCode: '122639', schemeName: '' }], weights: { sharpe: 30 }, manual: { 154453: { aum: 3200 } }, years: 5, rf: 7 });
-  assert.throws(() => validateScorecard({ weights: { sharpe: 300 } }), /0–100/);
-});
-
 // ---------- STP ----------
-test('STP: fixed monthly transfers, last sweeps the rest; exit load inside the load period', () => {
-  const p = planStp({ lumpsum: 600000, months: 6, startDate: '2026-12-01', firstAfterDays: 7, annualReturn: 7, exitLoadPct: 0.25, exitLoadDays: 30 });
-  assert.equal(p.rows.length, 6);
-  assert.deepEqual(p.rows.map((r) => r.date), ['2026-12-08', '2027-01-08', '2027-02-08', '2027-03-08', '2027-04-08', '2027-05-08']);
-  for (const r of p.rows.slice(0, 5)) near(r.gross, 100000, 1e-6);
-  assert.ok(p.rows[5].gross > 100000); // the last transfer carries the growth
-  assert.ok(p.rows[0].load > 0 && p.rows.slice(1).every((r) => r.load === 0));
-  near(p.rows.reduce((a, r) => a + r.units, 0), 600000, 1e-6); // every unit redeemed
-  assert.ok(p.rows.every((r) => r.kind === 'STCG'));
-  // STCG at 20% + 4% cess on the gains, split across the financial years.
-  assert.deepEqual(p.years.map((y) => y.fy), ['2026-27', '2027-28']);
-  near(p.totals.tax, p.rows.reduce((a, r) => a + Math.max(0, r.gain), 0) * 0.208, 1e-6);
-  assert.ok(p.totals.taxPct > 0 && p.totals.taxPct < 1);
-});
-
-test('STP: transfers after 12 months are long-term, with the ₹1.25 lakh exemption per year', () => {
-  const p = planStp({ lumpsum: 10000000, months: 18, startDate: '2026-04-01', firstAfterDays: 30, annualReturn: 7, exitLoadPct: 0 });
-  const lt = p.rows.filter((r) => r.kind === 'LTCG');
-  assert.ok(lt.length > 0 && lt[0].date > '2027-04-01');
-  const y = p.years.find((x) => x.fy === '2027-28');
-  near(y.ltcgTaxable, Math.max(0, y.ltcg - 125000), 1e-6);
-  // Other long-term gains already used part of this year's exemption.
-  const q = planStp({ lumpsum: 10000000, months: 18, startDate: '2026-04-01', annualReturn: 7, otherLtcg: 100000 });
-  assert.equal(q.years[0].ltcgTaxable, 0); // first year has only short-term gains
-  assert.equal(financialYear(Date.UTC(2027, 2, 31)), '2026-27');
-  assert.equal(financialYear(Date.UTC(2027, 3, 1)), '2027-28');
-  assert.throws(() => validateStp({ lumpsum: 10, startDate: '2026-01-01' }), /Lump sum/);
-  assert.throws(() => validateStp({ lumpsum: 100000 }), /date/);
-});
-
 // ---------- MFCentral Consolidated Account Summary ----------
 import { isMfcSummary, parseMfcSummary, parseAmfiNavTable, matchScheme, nameTokens, matchStatementRows } from '../../mf-alerts/portfolio-import.js';
 // A fictional statement laid out like MFCentral's (PDF coordinates, y up):

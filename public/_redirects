@@ -1,2 +1,7 @@
 /github    https://github.com/abilashhp    301
 /linkedin  https://linkedin.com/in/abilashhp  301
+# Retired MF tools (Nov 2026): send old bookmarks to the dashboard.
+/tools/mf-scorecard   /tools/mf-dashboard/  301
+/tools/mf-scorecard/  /tools/mf-dashboard/  301
+/tools/mf-stp         /tools/mf-dashboard/  301
+/tools/mf-stp/        /tools/mf-dashboard/  301

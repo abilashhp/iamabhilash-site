@@ -1,5 +1,5 @@
-// Browser helpers shared by the MF tool pages (analyzer, dashboard, scorecard,
-// STP): the signed-in API, NAV/TER/holdings loading, fund search, formatting,
+// Browser helpers shared by the MF tool pages (analyzer, dashboard): the
+// signed-in API, NAV/TER/holdings loading, fund search, formatting,
 // and fetching AMC portfolio files. Pure calculations live in mf-alerts/*.js.
 import { navSeries, parseTerCsv, matchTer, splitFundName, detectHoldingsTable, extractHoldings, matchSheet, confidentMatch, nameScore } from '../../mf-alerts/analyzer.js';
 import { fundCategory } from '../../mf-alerts/core.js';
