@@ -1,36 +1,77 @@
 ---
 import Layout from '../../layouts/Layout.astro';
 
+// Each card shows `brief`; "What it does" expands `details` and `privacy`
+// (a native <details>, so it works with mouse, touch and keyboard, no script).
 const tools = [
-    {
-        slug: 'timezone-converter',
-        name: 'Timezone Converter',
-        description: 'Convert times between major time zones, watch live clocks, and decode Unix epoch timestamps.',
-        icon: '🕐',
-    },
-    {
-        slug: 'dns-lookup',
-        name: 'DNS Lookup',
-        description: 'Query A, AAAA, MX, NS, TXT, SOA, PTR, SRV, CAA and more through Google and Cloudflare DNS-over-HTTPS, side by side. dig-style output.',
-        icon: '🔍',
-    },
-    {
-        slug: 'http-headers',
-        name: 'HTTP Headers',
-        description: 'Inspect request headers your browser sends and response headers from any URL, with security header analysis and grading.',
-        icon: '📋',
-    },
     {
         slug: 'bot-signal-inspector',
         name: 'Bot Signal Inspector',
-        description: 'See the browser signals that bot detection systems analyze — automation flags, WebGL renderer, mouse entropy, and more.',
         icon: '🤖',
+        brief: 'See what bot-detection systems learn about your browser, scored live, and watch headless or automated browsers get caught.',
+        details: [
+            '13 signals: passive checks on page load (automation flag, headless markers, automation artifacts, user-agent vs Client Hints, window geometry, WebGL renderer, plugins, languages, CPU cores, cookies, UA vs touch support) and behavioural ones (mouse, touch or keyboard activity, and how irregular the pointer path is).',
+            'Three signals are definitive: navigator.webdriver, a "HeadlessChrome" user agent or headless Client Hints brand, and globals injected by ChromeDriver, Puppeteer, Playwright or Selenium. Any one of them makes the verdict "Automated".',
+            'Everything else adds up to a 0–100 score: Looks Human, Mostly Human, Suspicious or Bot-like.',
+            'Waits 8 seconds for some input before scoring the behavioural signals; Re-scan starts over.',
+            'Open it from Puppeteer or Playwright to see what they give away.',
+        ],
+        privacy: 'Runs entirely in your browser; nothing is sent anywhere.',
     },
     {
         slug: 'edge-log-analyzer',
         name: 'Edge Log Analyzer',
-        description: 'Analyze Akamai-style edge/WAF delivery logs entirely in your browser — KPIs, latency and RPS timelines, top failing endpoints, and suspicious IPs.',
         icon: '📊',
+        brief: "Drop in Akamai-style edge/WAF delivery logs and get a dashboard (KPIs, timelines, failing endpoints, suspicious IPs) without the logs leaving your machine.",
+        details: [
+            'Reads raw space-delimited delivery logs with r, S and f records: upload files, drag and drop, or paste lines. Opens with sample data.',
+            'Dashboard: requests per second, p95 latency, bandwidth and status codes over time; cache status, response codes and content types; a turnaround-time breakdown.',
+            'Finds problems: top blocked and error endpoints, the 10 slowest endpoints by p95, top WAF rules triggered, and the busiest client IPs, with a search across every IP in the file.',
+            'Click a chart bar, an endpoint or an IP to see exactly the log lines behind it, or zoom the timeline into a time range.',
+            'Group by any dimension, or run AWK-style queries (awk | sort | uniq -c | head) with ready-made examples and saved queries.',
+            'Comes with a field-reference PDF for the log format; the source is on GitHub.',
+        ],
+        privacy: 'Parsed entirely in your browser; log lines are never uploaded. The one network call is the optional IP-location lookup (geojs.io), made only when you click it.',
+    },
+    {
+        slug: 'http-headers',
+        name: 'HTTP Headers',
+        icon: '🛡️',
+        brief: 'Every response header a URL sends, graded for security, plus the headers your own browser sends.',
+        details: [
+            "URL Inspector fetches the URL from this site's server, so you see all of its headers. Browsers hide most response headers from in-page scripts on other sites.",
+            'Grades six security headers from A to F (Strict-Transport-Security, Content-Security-Policy, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy) and shows their values.',
+            'Follows up to 5 redirects and lists each hop; the remaining headers are grouped under Cache, CORS, Content, Server and Other, with one-click copy.',
+            'My Browser Headers shows what your browser sent with its request: user agent, languages, encodings, Client Hints.',
+            'Private, internal and reserved addresses are refused.',
+        ],
+        privacy: 'Your request headers are echoed by this site, not a third party. Inspected URLs are fetched by this site and cached for a minute.',
+    },
+    {
+        slug: 'dns-lookup',
+        name: 'DNS Lookup',
+        icon: '🔍',
+        brief: 'dig in the browser: query any record type through Google and Cloudflare DNS-over-HTTPS and compare their answers.',
+        details: [
+            '12 record types: A, AAAA, CNAME, MX, NS, TXT, SOA, PTR, SRV, CAA, DS and DNSKEY (all selected by default).',
+            'Several hostnames at once, one per line; enter an IP address for a reverse (PTR) lookup.',
+            'Asks Google (8.8.8.8) and Cloudflare (1.1.1.1) in parallel, so you can compare answers side by side.',
+            'dig-style output with status, flags, TTLs, query time and a DNSSEC-validated marker. Copy one result or all of them; Ctrl + Enter runs the lookup. Up to 60 queries per run.',
+        ],
+        privacy: 'Your browser asks Google and Cloudflare directly over HTTPS; nothing passes through this site.',
+    },
+    {
+        slug: 'timezone-converter',
+        name: 'Timezone Converter',
+        icon: '🕐',
+        brief: 'Convert a time between major time zones, keep live clocks for the usual ones, and turn Unix timestamps into dates.',
+        details: [
+            'Convert: pick a date, time and source zone (16 cities across the Americas, Europe, Asia and Australia, plus UTC) and see it in New York, Los Angeles, UTC and India, with its Unix timestamp.',
+            'Live Clocks: analogue and digital clocks for New York, Los Angeles, UTC and India, updating every second.',
+            'Epoch: the current Unix time, and any timestamp in seconds turned into a date and time across those zones. Copy buttons throughout.',
+            "Daylight saving is handled by your browser's own time-zone data.",
+        ],
+        privacy: 'Runs entirely in your browser.',
     },
 ];
 ---
@@ -39,43 +80,42 @@ const tools = [
     <div class="tools-page">
         <header class="page-header">
             <h1>Tools</h1>
-            <p class="subtitle">A collection of small utilities I've built for everyday use.</p>
+            <p class="subtitle">Security and edge-engineering utilities I've built. Open <b>What it does</b> on a card for the details.</p>
         </header>
 
-        <div class="tools-grid">
-            {tools.map(tool => (
-                <a href={`/tools/${tool.slug}/`} class="tool-card">
-                    <span class="tool-icon">{tool.icon}</span>
-                    <div class="tool-info">
-                        <h2>{tool.name}</h2>
-                        <p>{tool.description}</p>
+        <ul class="tools-grid">
+            {tools.map((tool) => (
+                <li class="tool-card">
+                    <div class="tool-top">
+                        <span class="tool-icon" aria-hidden="true">{tool.icon}</span>
+                        <div class="tool-info">
+                            <h2><a href={`/tools/${tool.slug}/`} class="tool-link">{tool.name}</a></h2>
+                            <p>{tool.brief}</p>
+                        </div>
+                        <span class="tool-arrow" aria-hidden="true">→</span>
                     </div>
-                    <span class="tool-arrow">→</span>
-                </a>
+                    <details class="tool-more">
+                        <summary>What it does</summary>
+                        <ul class="tool-details">
+                            {tool.details.map((d) => <li>{d}</li>)}
+                        </ul>
+                        <p class="tool-privacy"><b>Privacy:</b> {tool.privacy}</p>
+                        <a href={`/tools/${tool.slug}/`} class="tool-open">Open {tool.name} →</a>
+                    </details>
+                </li>
             ))}
-
-            <div class="tool-card tool-card-placeholder">
-                <span class="tool-icon">🔧</span>
-                <div class="tool-info">
-                    <h2>More coming soon</h2>
-                    <p>Check back later for new tools.</p>
-                </div>
-            </div>
-        </div>
+        </ul>
     </div>
 </Layout>
 
 <style>
     .tools-page {
-        max-width: 800px;
+        max-width: 880px;
         margin: 0 auto;
         padding: 60px 24px;
     }
 
-    .page-header {
-        margin-bottom: 48px;
-    }
-
+    .page-header { margin-bottom: 40px; }
     .page-header h1 {
         font-size: 2.25rem;
         font-weight: 800;
@@ -85,77 +125,67 @@ const tools = [
         background-clip: text;
         margin-bottom: 8px;
     }
-
-    .subtitle {
-        color: var(--muted);
-        font-size: 1rem;
-    }
+    .subtitle { color: var(--muted); font-size: 1rem; }
+    .subtitle b { color: var(--text); font-weight: 600; }
 
     .tools-grid {
+        list-style: none;
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+        grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
         gap: 16px;
+        align-items: start; /* an opened card doesn't stretch its neighbour */
     }
 
     .tool-card {
-        display: flex;
-        align-items: center;
-        gap: 16px;
         background: var(--surface);
         border: 1px solid var(--border);
         border-radius: 12px;
-        padding: 24px;
-        transition: border-color 0.2s, transform 0.15s;
-        color: var(--text);
+        transition: border-color 0.2s;
     }
+    .tool-card:hover, .tool-card:has(.tool-more[open]) { border-color: rgba(96,165,250,0.6); }
 
-    .tool-card:not(.tool-card-placeholder):hover {
-        border-color: var(--accent);
-        transform: translateY(-2px);
-        text-decoration: none;
-    }
+    /* The title link covers the top of the card (::after), so that whole area opens the tool. */
+    .tool-top { position: relative; display: flex; align-items: center; gap: 16px; padding: 22px 22px 14px; }
+    .tool-icon { font-size: 2rem; flex-shrink: 0; line-height: 1; }
+    .tool-info { flex: 1; min-width: 0; }
+    .tool-info h2 { font-size: 1rem; font-weight: 600; margin-bottom: 4px; }
+    .tool-link { color: var(--text); }
+    .tool-link::after { content: ''; position: absolute; inset: 0; border-radius: 12px 12px 0 0; }
+    .tool-link:hover { text-decoration: none; }
+    .tool-info p { font-size: 0.875rem; color: var(--muted); line-height: 1.5; }
+    .tool-arrow { color: var(--muted); font-size: 1.1rem; flex-shrink: 0; transition: transform 0.2s, color 0.2s; }
+    .tool-top:hover .tool-arrow { color: var(--accent); transform: translateX(4px); }
 
-    .tool-card-placeholder {
-        opacity: 0.4;
-        cursor: default;
+    .tool-more { border-top: 1px solid rgba(255,255,255,0.06); }
+    .tool-more summary {
+        list-style: none; cursor: pointer;
+        display: flex; align-items: center; gap: 8px;
+        padding: 10px 22px 12px 74px; /* lines up with the text above */
+        font-size: 0.8rem; font-weight: 600; color: var(--accent);
     }
+    .tool-more summary::-webkit-details-marker { display: none; }
+    .tool-more summary::after { content: '▾'; transition: transform 0.15s; }
+    .tool-more[open] summary::after { transform: rotate(180deg); }
+    .tool-more summary:hover { color: #93c5fd; }
+    .tool-more summary:focus-visible { outline-offset: -4px; border-radius: 8px; }
 
-    .tool-icon {
-        font-size: 2rem;
-        flex-shrink: 0;
+    .tool-details { list-style: none; display: flex; flex-direction: column; gap: 8px; padding: 0 22px 0 74px; }
+    .tool-details li { font-size: 0.83rem; color: #cbd5e1; line-height: 1.6; position: relative; padding-left: 14px; }
+    .tool-details li::before { content: '–'; position: absolute; left: 0; color: var(--muted); }
+    .tool-privacy { font-size: 0.8rem; color: var(--muted); line-height: 1.55; margin: 12px 22px 0 74px; }
+    .tool-privacy b { color: #cbd5e1; font-weight: 600; }
+    .tool-open {
+        display: inline-block; margin: 14px 22px 20px 74px;
+        font-size: 0.82rem; font-weight: 600; color: #fff;
+        background: #2563eb; padding: 7px 14px; border-radius: 7px;
     }
-
-    .tool-info {
-        flex: 1;
-    }
-
-    .tool-info h2 {
-        font-size: 1rem;
-        font-weight: 600;
-        margin-bottom: 4px;
-        color: var(--text);
-    }
-
-    .tool-info p {
-        font-size: 0.875rem;
-        color: var(--muted);
-        line-height: 1.5;
-    }
-
-    .tool-arrow {
-        color: var(--muted);
-        font-size: 1.1rem;
-        flex-shrink: 0;
-        transition: transform 0.2s, color 0.2s;
-    }
-
-    .tool-card:not(.tool-card-placeholder):hover .tool-arrow {
-        color: var(--accent);
-        transform: translateX(4px);
-    }
+    .tool-open:hover { background: #1d4ed8; text-decoration: none; }
 
     @media (max-width: 600px) {
-        .tools-page { padding: 40px 20px; }
+        .tools-page { padding: 40px 16px; }
         .tools-grid { grid-template-columns: 1fr; }
+        /* No icon column to line up with on narrow screens. */
+        .tool-more summary, .tool-details { padding-left: 22px; }
+        .tool-privacy, .tool-open { margin-left: 22px; }
     }
 </style>
