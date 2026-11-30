@@ -10,14 +10,14 @@ const links = [
 ];
 ---
 <nav class="mfnav">
-    <a href="/tools" class="mfnav-back">← Tools</a>
+    <a href="/tools/" class="mfnav-back">← All tools</a>
     <div class="mfnav-links">
-        {links.map(([slug, label]) => <a href={`/tools/${slug}`} class={slug === active ? 'on' : ''} aria-current={slug === active ? 'page' : undefined}>{label}</a>)}
+        {links.map(([slug, label]) => <a href={`/tools/${slug}/`} class={slug === active ? 'on' : ''} aria-current={slug === active ? 'page' : undefined}>{label}</a>)}
     </div>
 </nav>
 
 <style is:global>
-.mfnav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 40px; min-height: 52px; background: rgba(9,9,11,0.94); backdrop-filter: blur(12px); border-bottom: 1px solid rgba(255,255,255,0.06); position: sticky; top: 0; z-index: 50; flex-wrap: wrap; }
+.mfnav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 48px; min-height: 52px; background: rgba(9,9,11,0.94); backdrop-filter: blur(12px); border-bottom: 1px solid rgba(255,255,255,0.06); position: sticky; top: 56px; z-index: 90; flex-wrap: wrap; }
 .mfnav a { font-size: 0.85rem; color: #a1a1aa; text-decoration: none; }
 .mfnav a:hover { color: #e4e4e7; }
 .mfnav-links { display: flex; gap: 4px; flex-wrap: wrap; }

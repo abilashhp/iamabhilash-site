@@ -2,8 +2,9 @@
 // Kept free of runtime-only imports (the mailer is passed in) so it can be
 // tested in Node.
 //
-// Public:   POST auth/code {email}           email a sign-in code (granted emails only)
-//           POST auth/verify {email, code}   sign in; sets the session cookie
+// Public:   POST auth/link {email}           email a one-time sign-in link (granted emails only;
+//                                            auth/code is the old name, still accepted)
+//           POST auth/verify {token}         sign in with the link's token; sets the session cookie
 //           POST access/request {email, note}
 //           GET  me                          { email, admin } or { email: null }
 // Signed in: POST auth/logout
@@ -25,8 +26,8 @@ import { AMCS, adapterFor, downloadFile, unsupportedReason } from './amc.js';
 import { parseNavAll, validateDashboard, matchStatementRows } from './portfolio-import.js';
 import { validateScorecard } from './metrics.js';
 import {
-  dismissRequest, endSession, getAccess, grantAccess, isAdmin, requestAccess, requestCode, revokeAccess,
-  sessionCookie, sessionUser, verifyCode,
+  dismissRequest, endSession, getAccess, grantAccess, isAdmin, requestAccess, requestLink, revokeAccess,
+  sessionCookie, sessionUser, verifyLink,
 } from './auth.js';
 
 const TEST_EMAIL_COOLDOWN_S = 600;
@@ -71,21 +72,21 @@ export async function handle({ request, env, params, waitUntil }, { mailer, fetc
   if (method !== 'GET' && origin && origin !== new URL(request.url).origin) return json({ error: 'Cross-site request refused.' }, 403);
   try {
     // ---------- public ----------
-    if (resource === 'auth' && sub === 'code' && method === 'POST') {
-      const r = await requestCode(env, (await body(request)).email, mailer, request.headers.get('cf-connecting-ip') || '');
+    if (resource === 'auth' && (sub === 'link' || sub === 'code') && method === 'POST') {
+      const r = await requestLink(env, (await body(request)).email, mailer, request.headers.get('cf-connecting-ip') || '');
       if (r.status === 'no-access') return json({ error: 'This email doesn\'t have access yet. You can request it below.', noAccess: true }, 403);
-      if (r.status === 'wait') return json({ error: `Please wait ${r.seconds}s before asking for another code.` }, 429);
+      if (r.status === 'wait') return json({ error: `Please wait ${r.seconds}s before asking for another link.` }, 429);
       if (r.status === 'mail-failed') {
         // The SMTP reply can name the sending account; keep it in the logs, not the response.
-        console.error('sign-in code email failed:', r.error);
-        return json({ error: 'Couldn\'t send the code right now — try again in a few minutes.' }, 502);
+        console.error('sign-in link email failed:', r.error);
+        return json({ error: 'Couldn\'t send the sign-in link right now — try again in a few minutes.' }, 502);
       }
       return json({ sent: true });
     }
     if (resource === 'auth' && sub === 'verify' && method === 'POST') {
       const b = await body(request);
       let session;
-      try { session = await verifyCode(env, b.email, b.code); } catch (err) { throw new HttpError(401, err.message); }
+      try { session = await verifyLink(env, b.token); } catch (err) { throw new HttpError(401, err.message); }
       return json({ email: session.email, admin: isAdmin(env, session.email) }, 200, { 'set-cookie': sessionCookie(session.token) });
     }
     if (resource === 'access' && sub === 'request' && method === 'POST') {

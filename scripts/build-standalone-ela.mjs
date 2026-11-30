@@ -25,7 +25,7 @@ const EXPECTED_SITE_ONLY_BLOCKS = 14;
 const MUST_NOT_REMAIN = /gfa|ghost fact|cloudlet/i;
 
 const REPLACEMENTS = [
-  ['<title>Edge Log Analyzer — Abhilash HP</title>', '<title>Edge Log Analysis Dashboard</title>'],
+  ['<title>Edge Log Analyzer — Abhilash H P</title>', '<title>Edge Log Analysis Dashboard</title>'],
   // The standalone page is served from its own root, next to the PDF.
   ['href="/tools/edge-log-analyzer/log-line-fields.pdf"', 'href="./log-line-fields.pdf"'],
 ];

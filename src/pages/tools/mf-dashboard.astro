@@ -4,7 +4,7 @@ import MfNav from '../../components/MfNav.astro';
 import '../../styles/mf-tools.css';
 ---
 
-<Layout title="SIP portfolio dashboard — iamabhilash.in" description="Your mutual fund portfolio at a glance." noindex>
+<Layout title="SIP portfolio dashboard — Abhilash H P" section="tools" description="Your mutual fund portfolio at a glance." noindex>
 <MfNav active="mf-dashboard" />
 
 <div class="page">
@@ -16,7 +16,7 @@ import '../../styles/mf-tools.css';
     <section id="gate" class="card narrow" hidden>
         <div class="lbl">Sign in first</div>
         <p class="hint">The MF tools use your MF Alerts sign-in.</p>
-        <a class="btn primary" href="/tools/mf-alerts">Sign in on MF Alerts</a>
+        <a class="btn primary" href="/tools/mf-alerts/">Sign in on MF Alerts</a>
     </section>
 
     <div id="app" hidden>
@@ -450,7 +450,7 @@ $('fetchHoldings').addEventListener('click', async () => {
     for (const [code, d] of saved) holdings[code] = d;
     $('fetchList').innerHTML = `<div class="scroll"><table class="tbl"><tbody>${doc.positions.map((p) => {
         const r = results.get(p.schemeCode);
-        return r ? `<tr><td>${esc(shortName(p.schemeName))}</td><td class="small ${esc(r.state === 'saved' ? 'pos' : r.state === 'current' ? '' : 'warn')}">${esc(r.state)}: ${esc(r.note)}${r.state === 'review' || r.state === 'manual' || r.state === 'error' ? ' — finish it on the <a href="/tools/mf-analyzer">Overlap &amp; returns</a> page.' : ''}</td></tr>` : '';
+        return r ? `<tr><td>${esc(shortName(p.schemeName))}</td><td class="small ${esc(r.state === 'saved' ? 'pos' : r.state === 'current' ? '' : 'warn')}">${esc(r.state)}: ${esc(r.note)}${r.state === 'review' || r.state === 'manual' || r.state === 'error' ? ' — finish it on the <a href="/tools/mf-analyzer/">Overlap &amp; returns</a> page.' : ''}</td></tr>` : '';
     }).join('')}</tbody></table></div>`;
     btn.disabled = false;
     render();

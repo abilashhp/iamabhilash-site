@@ -10,7 +10,7 @@
     "build": "astro build",
     "preview": "astro preview",
     "astro": "astro",
-    "test": "node --test 'tests/edge-log-analyzer/*.test.mjs' 'tests/mf-alerts/*.test.mjs'",
+    "test": "node --test 'tests/edge-log-analyzer/*.test.mjs' 'tests/mf-alerts/*.test.mjs' 'tests/tools-api/*.test.mjs'",
     "build:standalone-ela": "node scripts/build-standalone-ela.mjs"
   },
   "dependencies": {

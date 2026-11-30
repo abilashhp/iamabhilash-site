@@ -1,0 +1,33 @@
+---
+// Site-wide footer: who built this and how to reach them, on every page (tool
+// visitors arriving from search otherwise never find the CV).
+---
+<footer class="site-ftr">
+    <div class="ftr-who">
+        <span class="ftr-name">© {new Date().getFullYear()} Abhilash Honnavalli Puttaiah</span>
+        <span class="ftr-role">Security Product Engineer · Bot management &amp; edge security · <a href="/">About &amp; experience</a></span>
+    </div>
+    <nav class="ftr-links" aria-label="Contact">
+        <a href="mailto:abilashhp69@gmail.com">Email</a>
+        <a href="https://linkedin.com/in/abilashhp" target="_blank" rel="noopener">LinkedIn</a>
+        <a href="https://github.com/abilashhp" target="_blank" rel="noopener">GitHub</a>
+        <a href="/tools/">Tools</a>
+        <a href="/Abhilash_HP_Security_Engineer.pdf" download="Abhilash_HP_Security_Engineer.pdf">Resume</a>
+    </nav>
+</footer>
+
+<style>
+.site-ftr {
+    border-top: 1px solid rgba(255,255,255,0.06);
+    padding: 24px 48px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+    font-size: 0.8rem; color: #8b8b94;
+}
+.ftr-who { display: flex; flex-direction: column; gap: 2px; }
+.ftr-name { color: #a1a1aa; }
+.ftr-role a, .ftr-links a { color: #8b9ab0; }
+.ftr-links { display: flex; gap: 6px 20px; flex-wrap: wrap; }
+.ftr-links a { font-size: 0.8rem; padding: 4px 0; transition: color 0.15s; }
+.ftr-role a:hover, .ftr-links a:hover { color: #e4e4e7; text-decoration: none; }
+@media (max-width: 900px) { .site-ftr { padding: 24px; } }
+</style>

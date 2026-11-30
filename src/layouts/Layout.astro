@@ -1,16 +1,22 @@
 ---
+import SiteHeader from '../components/SiteHeader.astro';
+import SiteFooter from '../components/SiteFooter.astro';
+
 interface Props {
     title?: string;
     description?: string;
     image?: string;
     noindex?: boolean;
+    /** Highlights the matching header link. */
+    section?: 'home' | 'tools';
 }
 
 const {
-    title = 'Abhilash HP',
-    description = 'Software engineer, builder, and creator.',
+    title = 'Abhilash H P',
+    description = 'Abhilash H P — Security Product Engineer working on bot management, edge security and fraud prevention.',
     image = '/og.png',
     noindex = false,
+    section,
 } = Astro.props;
 const canonical = new URL(Astro.url.pathname, Astro.site);
 const imageUrl = new URL(image, Astro.site);
@@ -21,7 +27,11 @@ const imageUrl = new URL(image, Astro.site);
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <link rel="icon" href="/favicon.ico" />
+        <link rel="icon" href="/favicon.ico" sizes="32x32" />
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+        <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+        <link rel="manifest" href="/site.webmanifest" />
+        <meta name="theme-color" content="#0f172a" />
         <meta name="generator" content={Astro.generator} />
         <meta name="description" content={description} />
         <title>{title}</title>
@@ -64,13 +74,28 @@ const imageUrl = new URL(image, Astro.site);
                 color: var(--text);
                 min-height: 100vh;
                 line-height: 1.6;
+                display: flex;
+                flex-direction: column;
             }
+            /* The footer sits at the bottom on short pages. */
+            #main { flex: 1; }
+            #main:focus { outline: none; }
 
             a { color: var(--accent); text-decoration: none; }
             a:hover { text-decoration: underline; }
+
+            :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+
+            @media (prefers-reduced-motion: reduce) {
+                *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+            }
         </style>
     </head>
     <body>
-        <slot />
+        <SiteHeader section={section} />
+        <main id="main" tabindex="-1">
+            <slot />
+        </main>
+        <SiteFooter />
     </body>
 </html>

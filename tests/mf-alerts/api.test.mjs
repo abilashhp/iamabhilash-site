@@ -1,5 +1,5 @@
 // Run: npm test
-// Drives mf-alerts/api.js the way the browser does: sign-in codes arrive by
+// Drives mf-alerts/api.js the way the browser does: sign-in links arrive by
 // (fake) email, and the session cookie is carried between requests.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,37 +29,40 @@ function harness() {
     const setCookie = res.headers.get('set-cookie');
     return { status: res.status, body: await res.json(), cookie: setCookie && setCookie.split(';')[0] };
   }
-  const lastCode = (to) => {
-    const m = [...sent].reverse().find((x) => x.to[0] === to && /sign-in code/.test(x.subject));
-    return m && /code is (\d{6})/.exec(m.text)[1];
+  // The token from the newest sign-in link emailed to `to`.
+  const lastToken = (to) => {
+    const m = [...sent].reverse().find((x) => x.to[0] === to && /sign-in link/.test(x.subject));
+    return m && /#signin=([A-Za-z0-9_-]{43})/.exec(m.text)[1];
   };
   async function signIn(email) {
-    const r = await call('POST', 'auth/code', { email });
+    const r = await call('POST', 'auth/link', { email });
     assert.equal(r.status, 200, JSON.stringify(r.body));
-    const v = await call('POST', 'auth/verify', { email, code: lastCode(email) });
+    const v = await call('POST', 'auth/verify', { token: lastToken(email) });
     assert.equal(v.status, 200, JSON.stringify(v.body));
     return v.cookie;
   }
-  return { env, sent, call, lastCode, signIn };
+  return { env, sent, call, lastToken, signIn };
 }
 const PORTFOLIO = { name: 'Mine', funds: [{ schemeCode: '122639', schemeName: 'PPFAS Flexi Direct', units: 10 }] };
 
-test('the master signs in with an emailed code and is the admin', async () => {
+test('the master signs in with an emailed one-time link and is the admin', async () => {
   const h = harness();
   assert.equal((await h.call('GET', 'me')).body.email, null);
-  assert.equal((await h.call('POST', 'auth/code', { email: ' AbilashHP@Gmail.com ' })).status, 200);
+  assert.equal((await h.call('POST', 'auth/link', { email: ` ${MASTER.toUpperCase()} ` })).status, 200);
   assert.deepEqual(h.sent[0].to, [MASTER]);
-  assert.match(h.sent[0].subject, /^\d{6} is your MF Alerts sign-in code$/);
-  const wrong = await h.call('POST', 'auth/verify', { email: MASTER, code: h.lastCode(MASTER) === '000000' ? '111111' : '000000' });
+  assert.equal(h.sent[0].subject, 'Your MF Alerts sign-in link');
+  // The token rides in the fragment, which browsers never send to a server.
+  assert.match(h.sent[0].text, new RegExp(`${SITE}/tools/mf-alerts/#signin=[A-Za-z0-9_-]{43}`));
+  const wrong = await h.call('POST', 'auth/verify', { token: 'A'.repeat(43) });
   assert.equal(wrong.status, 401);
-  assert.match(wrong.body.error, /Wrong code \(4 tries left\)/);
-  const ok = await h.call('POST', 'auth/verify', { email: MASTER, code: h.lastCode(MASTER) });
+  assert.match(wrong.body.error, /expired or was already used/);
+  const ok = await h.call('POST', 'auth/verify', { token: h.lastToken(MASTER) });
   assert.equal(ok.status, 200);
   assert.deepEqual(ok.body, { email: MASTER, admin: true });
   assert.match(ok.cookie, /^mf_session=[A-Za-z0-9_-]{40,}$/);
   assert.deepEqual((await h.call('GET', 'me', undefined, { cookie: ok.cookie })).body, { email: MASTER, admin: true });
-  // A code works once.
-  assert.equal((await h.call('POST', 'auth/verify', { email: MASTER, code: h.lastCode(MASTER) })).status, 401);
+  // A link works once.
+  assert.equal((await h.call('POST', 'auth/verify', { token: h.lastToken(MASTER) })).status, 401);
 });
 
 test('someone without access can request it; the master approves; then they can sign in', async () => {
@@ -124,17 +127,15 @@ test('revoking access ends sessions and sign-in immediately; the master cannot b
   assert.match((await h.call('POST', 'access/revoke', { email: MASTER }, { cookie: master })).body.error, /can't be revoked/);
 });
 
-test('sign-in codes: 60s between requests, 5 wrong tries, single use after sign-out', async () => {
+test('sign-in links: 60s between requests, malformed tokens refused, sign-out ends the session', async () => {
   const h = harness();
-  assert.equal((await h.call('POST', 'auth/code', { email: MASTER })).status, 200);
-  const again = await h.call('POST', 'auth/code', { email: MASTER });
+  assert.equal((await h.call('POST', 'auth/link', { email: MASTER })).status, 200);
+  const again = await h.call('POST', 'auth/link', { email: MASTER });
   assert.equal(again.status, 429);
   assert.match(again.body.error, /wait \d+s/);
-  const code = h.lastCode(MASTER);
-  const bad = code === '123456' ? '654321' : '123456';
-  for (let i = 0; i < 5; i++) assert.equal((await h.call('POST', 'auth/verify', { email: MASTER, code: bad })).status, 401);
-  const locked = await h.call('POST', 'auth/verify', { email: MASTER, code });
-  assert.match(locked.body.error, /Too many wrong codes/);
+  for (const token of ['', '123456', 'short', 'A'.repeat(42), 'A'.repeat(44), '../../etc/passwd'.padEnd(43, 'x')]) {
+    assert.equal((await h.call('POST', 'auth/verify', { token })).status, 401, token);
+  }
 
   h.env.MF_KV.store.delete(`rl:code:${MASTER}`); // skip the 60s wait
   const cookie = await h.signIn(MASTER);
@@ -187,7 +188,7 @@ test('a code that cannot be emailed says so instead of pretending', async () => 
   const res = await handle({ request, env, params: { route: ['auth', 'code'] } }, { mailer: async () => { throw new Error('mail server rejected login (check GMAIL_USER / GMAIL_APP_PASSWORD): 535'); } });
   assert.equal(res.status, 502);
   const { error } = await res.json();
-  assert.match(error, /Couldn't send the code right now/);
+  assert.match(error, /Couldn't send the sign-in link right now/);
   assert.doesNotMatch(error, /GMAIL|535|rejected/); // the SMTP reply stays in the logs
 });
 
@@ -273,21 +274,22 @@ test('sign-in emails are capped per client IP and site-wide', async () => {
   assert.match(capped.body.error, /wait \d+s/);
 });
 
-test('a sign-in code expires on time, and wrong guesses do not extend it', async () => {
+test('a sign-in link expires on time and only its hash is stored', async () => {
   const h = harness();
-  assert.equal((await h.call('POST', 'auth/code', { email: MASTER })).status, 200);
-  const key = `otp:${MASTER}`;
-  const rec = JSON.parse(h.env.MF_KV.store.get(key));
-  assert.ok(rec.expiresAt > Date.now() && rec.expiresAt <= Date.now() + 600_000);
-  const code = h.lastCode(MASTER);
-  await h.call('POST', 'auth/verify', { email: MASTER, code: code === '123456' ? '654321' : '123456' });
-  assert.equal(JSON.parse(h.env.MF_KV.store.get(key)).expiresAt, rec.expiresAt);
-  // Past the deadline the right code is refused even if KV still holds the key.
-  h.env.MF_KV.store.set(key, JSON.stringify({ ...rec, expiresAt: Date.now() - 1 }));
-  const late = await h.call('POST', 'auth/verify', { email: MASTER, code });
+  assert.equal((await h.call('POST', 'auth/link', { email: MASTER })).status, 200);
+  const token = h.lastToken(MASTER);
+  const keys = [...h.env.MF_KV.store.keys()].filter((k) => k.startsWith('login:'));
+  assert.equal(keys.length, 1);
+  assert.ok(!keys[0].includes(token) && !h.env.MF_KV.store.get(keys[0]).includes(token));
+  const rec = JSON.parse(h.env.MF_KV.store.get(keys[0]));
+  assert.equal(rec.email, MASTER);
+  assert.ok(rec.expiresAt > Date.now() && rec.expiresAt <= Date.now() + 900_000);
+  // Past the deadline the link is refused even if KV still holds the key, and it's spent.
+  h.env.MF_KV.store.set(keys[0], JSON.stringify({ ...rec, expiresAt: Date.now() - 1 }));
+  const late = await h.call('POST', 'auth/verify', { token });
   assert.equal(late.status, 401);
   assert.match(late.body.error, /expired/);
-  assert.equal(h.env.MF_KV.store.get(key), undefined);
+  assert.equal(h.env.MF_KV.store.get(keys[0]), undefined);
 });
 
 test('only the master sees the details of the last scheduled run', async () => {

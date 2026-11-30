@@ -55,7 +55,7 @@ test('standalone code gives the same results as the site on the same logs', () =
 
 test('standalone build fails loudly when a marker goes missing', () => {
   assert.throws(() => toStandalone(site.replace('<!-- @site-only:end -->', '')), /@site-only/);
-  assert.throws(() => toStandalone(site.replace('<title>Edge Log Analyzer — Abhilash HP</title>', '<title>x</title>')), /exactly 1 occurrence/);
+  assert.throws(() => toStandalone(site.replace('<title>Edge Log Analyzer — Abhilash H P</title>', '<title>x</title>')), /exactly 1 occurrence/);
   // A GFA block that loses its markers must not ship silently.
   const unmarked = site.replace('  /* @site-only:begin */\n  refreshGfa();\n  /* @site-only:end */\n', '  refreshGfa();\n');
   assert.notEqual(unmarked, site);

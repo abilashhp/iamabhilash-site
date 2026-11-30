@@ -1,12 +1,22 @@
 # Cloudflare Pages response headers (static assets only; Functions under /api set their own).
 # Pages already sends X-Content-Type-Options: nosniff and Referrer-Policy: strict-origin-when-cross-origin.
 #
-# The CSP below only restricts framing, plugins and <base>. A full script/connect-src policy needs
-# testing against every tool first: DNS Lookup and HTTP Headers call third-party resolvers, the
-# Edge Log Analyzer loads Chart.js from jsDelivr and calls geojs.io, and the MF tools load PDF.js workers.
+# Content-Security-Policy: 'inline-script-hashes' is a placeholder. scripts/csp-hashes.mjs (an Astro
+# integration) replaces it at build time with the sha256 of every inline <script> in dist/, so the
+# policy always matches the deployed pages. Every other source is listed for a reason:
+#   cdn.jsdelivr.net/…chart.js, …html-to-image   Edge Log Analyzer charts; invite-card PNG export (both pinned + SRI)
+#   fonts.googleapis.com / fonts.gstatic.com      Inter and the invite fonts (also fetched by html-to-image to embed)
+#   dns.google, cloudflare-dns.com                DNS Lookup's DNS-over-HTTPS queries
+#   get.geojs.io                                  Edge Log Analyzer's opt-in IP location lookup
+#   api.mfapi.in, raw.githubusercontent.com       MF tools: fund search/NAVs; expense-ratio CSV
+#   img-src data:                                 html-to-image output; inline SVG icons
+#   worker-src 'self'                             the pdf.js worker (/_astro)
+#   style-src 'unsafe-inline'                     style="" attributes and Astro's inline <style>
+# Violations are reported to /api/csp-report (functions/api/csp-report.js), which logs them.
 /*
   Strict-Transport-Security: max-age=31536000; includeSubDomains
-  Content-Security-Policy: frame-ancestors 'none'; object-src 'none'; base-uri 'self'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'inline-script-hashes' https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://dns.google https://cloudflare-dns.com https://get.geojs.io https://api.mfapi.in https://raw.githubusercontent.com https://fonts.googleapis.com https://fonts.gstatic.com; worker-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests; report-uri /api/csp-report; report-to csp
+  Reporting-Endpoints: csp="/api/csp-report"
   X-Frame-Options: DENY
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()
   Cross-Origin-Opener-Policy: same-origin

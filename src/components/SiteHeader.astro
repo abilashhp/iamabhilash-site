@@ -1,0 +1,47 @@
+---
+// Site-wide top bar. `section` marks the current area for aria-current.
+interface Props { section?: 'home' | 'tools' }
+const { section } = Astro.props;
+---
+<a href="#main" class="skip-link">Skip to content</a>
+<header class="site-hdr">
+    <a href="/" class="site-brand" aria-current={section === 'home' ? 'page' : undefined}>Abhilash H P</a>
+    <nav class="site-nav" aria-label="Site">
+        <a href="/tools/" aria-current={section === 'tools' ? 'true' : undefined}>Tools</a>
+        <a href="https://github.com/abilashhp" target="_blank" rel="noopener" class="site-ext">GitHub ↗</a>
+        <a href="https://linkedin.com/in/abilashhp" target="_blank" rel="noopener" class="site-ext">LinkedIn ↗</a>
+        <a href="/Abhilash_HP_Security_Engineer.pdf" download="Abhilash_HP_Security_Engineer.pdf" class="site-resume">Resume ↓</a>
+    </nav>
+</header>
+
+<style>
+.skip-link {
+    position: absolute; left: 12px; top: -48px; z-index: 200;
+    padding: 8px 14px; border-radius: 6px;
+    background: #2563eb; color: #fff; font-size: 0.85rem; font-weight: 600;
+}
+.skip-link:focus { top: 10px; text-decoration: none; }
+
+.site-hdr {
+    position: sticky; top: 0; z-index: 100;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 0 48px; height: 56px;
+    background: rgba(9,9,11,0.94);
+    backdrop-filter: blur(16px);
+    border-bottom: 1px solid rgba(255,255,255,0.06);
+}
+.site-brand { font-size: 0.9rem; font-weight: 700; color: #fafafa; letter-spacing: -0.01em; white-space: nowrap; }
+.site-brand:hover { text-decoration: none; color: #a1a1aa; }
+.site-nav { display: flex; align-items: center; gap: 28px; }
+.site-nav a { font-size: 0.825rem; font-weight: 500; color: #a1a1aa; white-space: nowrap; transition: color 0.15s; padding: 6px 0; }
+.site-nav a:hover, .site-nav a[aria-current] { color: #fafafa; text-decoration: none; }
+.site-nav .site-resume { border: 1px solid rgba(59,130,246,0.35); color: #60a5fa; padding: 5px 14px; border-radius: 6px; }
+.site-nav .site-resume:hover { background: rgba(59,130,246,0.08); color: #93c5fd; }
+
+@media (max-width: 900px) { .site-hdr { padding: 0 24px; } }
+@media (max-width: 600px) {
+    .site-hdr { padding: 0 16px; }
+    .site-nav { gap: 18px; }
+    .site-ext { display: none; } /* GitHub/LinkedIn stay in the footer */
+}
+</style>

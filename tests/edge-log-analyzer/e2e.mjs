@@ -75,7 +75,9 @@ async function clickSelector(sel) {
   await clickAt(box.x, box.y);
 }
 async function clickChartElement(chartVar, index) {
-  const pt = await evaluate(`(() => { const c = ${chartVar}; c.canvas.scrollIntoView({ block: 'center' }); const el = c.getDatasetMeta(0).data[${index}]; const r = c.canvas.getBoundingClientRect(); const p = el.tooltipPosition(); return { x: r.x + p.x, y: r.y + p.y }; })()`);
+  await evaluate(`${chartVar}.canvas.scrollIntoView({ block: 'center' })`);
+  await sleep(300); // measure after layout settles (see clickSelector)
+  const pt = await evaluate(`(() => { const c = ${chartVar}; const el = c.getDatasetMeta(0).data[${index}]; const r = c.canvas.getBoundingClientRect(); const p = el.tooltipPosition(); return { x: r.x + p.x, y: r.y + p.y }; })()`);
   await clickAt(pt.x, pt.y);
 }
 

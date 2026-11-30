@@ -3,19 +3,23 @@ import Layout from '../layouts/Layout.astro';
 
 // Tenure is computed, never typed: at build time for the static HTML, and
 // again in the browser (inline script at the end) so the page stays current
-// between deploys. Elements opt in with data-since="YYYY-MM" + data-fmt.
+// between deploys. Months are counted inclusively, as LinkedIn does (Jan–Mar
+// is 3 months), so the page matches the profile recruiters cross-check.
+// Elements opt in with data-since="YYYY-MM" + data-fmt.
 const CAREER_START = '2012-05', AKAMAI_START = '2016-01', ROLE_START = '2022-06';
-function monthsSince(ym: string, now = new Date()) {
-    const [y, m] = ym.split('-').map(Number);
-    return (now.getFullYear() - y) * 12 + (now.getMonth() + 1 - m);
+function monthsBetween(from: string, to: string) {
+    const [fy, fm] = from.split('-').map(Number), [ty, tm] = to.split('-').map(Number);
+    return (ty - fy) * 12 + (tm - fm) + 1;
 }
-function fmtTenure(ym: string, fmt: 'years' | 'years1' | 'ym') {
-    const n = monthsSince(ym);
-    if (fmt === 'years') return String(Math.floor(n / 12));
-    if (fmt === 'years1') return (Math.floor(n / 12 * 10) / 10).toFixed(1);
-    return `${Math.floor(n / 12)} yrs ${n % 12} mo`;
+const nowYm = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}`; };
+function fmtMonths(n: number, fmt: 'years' | 'ym') {
+    const y = Math.floor(n / 12), m = n % 12;
+    if (fmt === 'years') return String(y);
+    return [y && `${y} yrs`, m && `${m} mo`].filter(Boolean).join(' ');
 }
-const careerYears = fmtTenure(CAREER_START, 'years');
+const since = (ym: string, fmt: 'years' | 'ym') => fmtMonths(monthsBetween(ym, nowYm()), fmt);
+const span = (from: string, to: string) => fmtMonths(monthsBetween(from, to), 'ym');
+const careerYears = since(CAREER_START, 'years');
 
 const person = {
     '@context': 'https://schema.org',
@@ -33,35 +37,48 @@ const person = {
     knowsAbout: ['Bot Management', 'Web Scraping Detection', 'CDN', 'Edge Security', 'Fraud Prevention', 'Web Application Firewall'],
     sameAs: ['https://linkedin.com/in/abilashhp', 'https://github.com/abilashhp'],
 };
+
+const highlights = [
+    { n: '200M+', title: 'requests a day', desc: 'Built Scraper Score, the bot-detection engine protecting Fortune 500 clients from evasive scrapers' },
+    { n: '35%', title: 'lower detection latency', desc: "Redesigned the edge security metadata layer for real-time bot routing at Akamai's global scale" },
+    { n: '£3M', title: 'saved at BT', desc: 'Migrated 500+ enterprise clients off a legacy API gateway with zero downtime in 4 months' },
+    { n: '21', title: 'migrations, 0 SLA breaches', desc: 'Led a 100% on-time enterprise migration to production beta' },
+];
+
+const built = [
+    {
+        href: '/tools/bot-signal-inspector/', name: 'Bot Signal Inspector', icon: '🤖',
+        desc: 'The browser signals bot-detection systems score (automation flags, WebGL renderer, pointer entropy), checked live in your own browser.',
+    },
+    {
+        href: '/tools/edge-log-analyzer/', name: 'Edge Log Analyzer', icon: '📊', source: 'https://github.com/abilashhp/edge-log-analyzer',
+        desc: 'Akamai-style edge and WAF logs analysed entirely client-side: KPIs, latency and RPS timelines, failing endpoints, suspicious IPs and an AWK-style query box.',
+    },
+    {
+        href: '/tools/http-headers/', name: 'HTTP Headers', icon: '🛡️',
+        desc: "Grades any site's security headers (HSTS, CSP, framing and MIME-sniffing protection) and shows what your browser sends.",
+    },
+];
 ---
 
 <Layout
     title="Abhilash Honnavalli Puttaiah — Security Product Engineer | CDN, Bot Management & Edge Security"
     description={`Security Product Engineer at Akamai. Building next-gen bot detection platforms. ${careerYears} years across engineering, architecture, and fraud prevention.`}
+    section="home"
 >
 <script type="application/ld+json" slot="head" set:html={JSON.stringify(person)} />
 
-<nav>
-    <a href="/" class="brand">Abhilash H P</a>
-    <div class="nav-right">
-        <a href="/tools">Tools</a>
-        <a href="https://github.com/abilashhp" target="_blank" rel="noopener" class="nav-ext">GitHub ↗</a>
-        <a href="https://linkedin.com/in/abilashhp" target="_blank" rel="noopener" class="nav-ext">LinkedIn ↗</a>
-        <a href="/Abhilash_HP_Security_Engineer.pdf" download="Abhilash_HP_Security_Engineer.pdf" class="nav-dl">Resume ↓</a>
-    </div>
-</nav>
-
-<!-- ── HERO (full width) ── -->
+<!-- ── HERO ── -->
 <div class="hero">
     <div class="hero-glow"></div>
     <div class="hero-inner">
-        <div class="avail-badge"><span aria-hidden="true">📍</span> Bengaluru, India</div>
+        <p class="avail-badge"><span class="avail-dot" aria-hidden="true"></span>Open to Security Architect, Security Product Engineer &amp; Technical PM roles · Bengaluru, India</p>
         <h1>Abhilash Honnavalli Puttaiah</h1>
         <p class="role-line">Security Product Engineer</p>
         <p class="role-sub">CDN · Bot Management · Edge Security · Fraud Prevention</p>
         <p class="tagline">
             Helping enterprises deploy scalable, secure internet infrastructure at the edge.
-            <span data-since={CAREER_START} data-fmt="years">{careerYears}</span> years in the industry — <span data-since={AKAMAI_START} data-fmt="years1">{fmtTenure(AKAMAI_START, 'years1')}</span> at Akamai — building bot detection, CDN security,
+            <span data-since={CAREER_START} data-fmt="years">{careerYears}</span> years in the industry, <span data-since={AKAMAI_START} data-fmt="years">{since(AKAMAI_START, 'years')}</span>+ at Akamai, building bot detection, CDN security,
             and fraud prevention systems used by Fortune 500 banks, retailers, and media companies.
         </p>
         <div class="hero-btns">
@@ -70,172 +87,38 @@ const person = {
             <a href="https://linkedin.com/in/abilashhp" target="_blank" rel="noopener" class="btn-ghost">LinkedIn ↗</a>
             <a href="https://github.com/abilashhp" target="_blank" rel="noopener" class="btn-ghost">GitHub ↗</a>
         </div>
-        <div class="metrics">
-            <div class="metric">
-                <span class="metric-n" data-since={AKAMAI_START} data-fmt="years1">{fmtTenure(AKAMAI_START, 'years1')}</span>
-                <span class="metric-l">Yrs at Akamai</span>
-            </div>
-            <div class="metric-sep"></div>
-            <div class="metric">
-                <span class="metric-n">200M+</span>
-                <span class="metric-l">Requests protected daily</span>
-            </div>
-            <div class="metric-sep"></div>
-            <div class="metric">
-                <span class="metric-n">£3M</span>
-                <span class="metric-l">Infrastructure savings delivered</span>
-            </div>
-            <div class="metric-sep"></div>
-            <div class="metric">
-                <span class="metric-n">21</span>
-                <span class="metric-l">Enterprise migrations · 0 SLA breaches</span>
-            </div>
-        </div>
+        <ul class="highlights" aria-label="Highlights">
+            {highlights.map((h) => (
+                <li class="hl-card">
+                    <span class="hl-n">{h.n}</span>
+                    <span class="hl-title">{h.title}</span>
+                    <span class="hl-desc">{h.desc}</span>
+                </li>
+            ))}
+        </ul>
     </div>
 </div>
 
-<!-- ── KEY ACHIEVEMENTS ── -->
-<div class="highlights">
-    <div class="highlights-inner">
-        <div class="hl-card">
-            <span class="hl-icon" aria-hidden="true">🛡️</span>
-            <span class="hl-title">Built Scraper Score</span>
-            <span class="hl-desc">Bot detection engine protecting Fortune 500 clients from evasive scrapers across 200M+ daily requests</span>
-        </div>
-        <div class="hl-divider"></div>
-        <div class="hl-card">
-            <span class="hl-icon" aria-hidden="true">⚡</span>
-            <span class="hl-title">35% Latency Reduction</span>
-            <span class="hl-desc">Redesigned edge security metadata layer for real-time bot routing at Akamai's global scale</span>
-        </div>
-        <div class="hl-divider"></div>
-        <div class="hl-card">
-            <span class="hl-icon" aria-hidden="true">💷</span>
-            <span class="hl-title">£3M Saved at BT</span>
-            <span class="hl-desc">Migrated 500+ enterprise clients from legacy API gateway to cloud platform — zero downtime in 4 months</span>
-        </div>
-        <div class="hl-divider"></div>
-        <div class="hl-card">
-            <span class="hl-icon" aria-hidden="true">🏆</span>
-            <span class="hl-title">21 Migrations, 0 Breaches</span>
-            <span class="hl-desc">Led 100% on-time enterprise migration to production beta with zero SLA violations</span>
-        </div>
-    </div>
-</div>
-
-<!-- ── TWO-COLUMN BODY ── -->
+<!-- ── ABOUT + EXPERIENCE + SKILLS ──
+     DOM order is About, Experience, Skills (the order on phones). On wide screens
+     Experience takes the main column, with About and Skills beside it. -->
 <div class="page">
 
-    <!-- LEFT SIDEBAR -->
-    <aside class="sidebar">
+    <section class="about" aria-labelledby="about-h">
+        <h2 class="sec-label" id="about-h">About</h2>
+        <div class="prose">
+            <p>For the last <span data-since={ROLE_START} data-fmt="years">{since(ROLE_START, 'years')}</span> years I've been an engineer inside Akamai's Bot Manager — used by some of the world's largest banks, retailers, and media companies. One system I built is the <strong>Scraper Score</strong> detection engine, which flags evasive bots before they touch your data.</p>
+            <p>Before that, 6 years as a Solutions Architect. I understand both how the technology works <em>and</em> what customers actually need — a rare combination in pure engineering roles.</p>
+        </div>
+    </section>
 
-        <section>
-            <h2 class="sec-label">About</h2>
-            <div class="prose">
-                <p>For the last <span data-since={ROLE_START} data-fmt="years">{fmtTenure(ROLE_START, 'years')}</span> years I've been an engineer inside Akamai's Bot Manager — used by some of the world's largest banks, retailers, and media companies. One system I built is the <strong>Scraper Score</strong> detection engine, which flags evasive bots before they touch your data.</p>
-                <p>Before that, 6 years as a Solutions Architect. I understand both how the technology works <em>and</em> what customers actually need — a rare combination in pure engineering roles.</p>
-                <p>Currently open to <strong>Security Architect</strong>, <strong>Security Product Engineer</strong>, and <strong>Technical Product Manager</strong> roles.</p>
-            </div>
-        </section>
-
-        <section>
-            <h2 class="sec-label">Skills</h2>
-            <div class="skill-table">
-                <span class="sk-cat">Security</span>
-                <div class="sk-pills">
-                    <span class="pill">Bot Detection</span>
-                    <span class="pill">Fraud Prevention</span>
-                    <span class="pill">Web Scraping Detection</span>
-                    <span class="pill">API Security</span>
-                    <span class="pill">DDoS Mitigation</span>
-                    <span class="pill">WAF</span>
-                    <span class="pill">DNS Architecture</span>
-                    <span class="pill">Edge Security</span>
-                    <span class="pill">SSL / TLS</span>
-                    <span class="pill">Rate Limiting</span>
-                    <span class="pill">Credential Stuffing Prevention</span>
-                    <span class="pill">Account Takeover (ATO)</span>
-                </div>
-                <span class="sk-cat">Engineering</span>
-                <div class="sk-pills">
-                    <span class="pill">Python</span>
-                    <span class="pill">REST APIs</span>
-                    <span class="pill">API Gateway</span>
-                    <span class="pill">CI/CD</span>
-                    <span class="pill">Akamai as Code</span>
-                    <span class="pill">Akamai CDN</span>
-                    <span class="pill">Cloud Migration</span>
-                    <span class="pill">DevOps</span>
-                    <span class="pill">Web Performance</span>
-                </div>
-                <span class="sk-cat">Cloud</span>
-                <div class="sk-pills">
-                    <span class="pill">AWS</span>
-                    <span class="pill">Azure</span>
-                    <span class="pill">Google Cloud</span>
-                </div>
-                <span class="sk-cat">Other</span>
-                <div class="sk-pills">
-                    <span class="pill">Solutions Architecture</span>
-                    <span class="pill">Technical Product Management</span>
-                    <span class="pill">Pre-Sales Engineering</span>
-                    <span class="pill">Customer Engineering</span>
-                    <span class="pill">Cross-functional Leadership</span>
-                    <span class="pill">Enterprise Integration</span>
-                    <span class="pill">Agile / SCRUM</span>
-                </div>
-            </div>
-        </section>
-
-        <section>
-            <h2 class="sec-label">Education</h2>
-            <div class="edu-list">
-                <div class="edu-row">
-                    <p class="edu-deg">M.S. Telecommunications &amp; Software Eng.</p>
-                    <p class="edu-school">BITS Pilani &nbsp;·&nbsp; 2013–2015</p>
-                </div>
-                <div class="edu-row">
-                    <p class="edu-deg">B.E. Telecommunications Engineering</p>
-                    <p class="edu-school">Visvesvaraya Technological University &nbsp;·&nbsp; 2007–2011</p>
-                </div>
-            </div>
-        </section>
-
-        <section>
-            <h2 class="sec-label">Awards</h2>
-            <ul class="award-list">
-                <li><span aria-hidden="true">🏆</span> Akamai STG Thunderclap Award — recognised for thoroughness in Content Protector beta delivery</li>
-                <li><span aria-hidden="true">🌟</span> "Most Impactful Person" — recognised by VP of Global Services among 210-member team</li>
-                <li><span aria-hidden="true">⭐</span> Spot Award — SVP Global Services, for migrating 10 Instart CDN customers under deadline</li>
-                <li><span aria-hidden="true">🥈</span> Webex Bot Hackathon Runner Up — 2025 (time tracking tool for billing accuracy)</li>
-            </ul>
-            <h2 class="sec-label" style="margin-top: 28px;">Certifications</h2>
-            <ul class="award-list">
-                <li><span aria-hidden="true">☁️</span> AWS Certified Solutions Architect – Associate</li>
-                <li><span aria-hidden="true">☁️</span> AWS Certified Developer – Associate</li>
-                <li><span aria-hidden="true">☁️</span> Microsoft Certified: Azure Fundamentals</li>
-                <li><span aria-hidden="true">☁️</span> Google Cloud Associate Cloud Engineer</li>
-            </ul>
-        </section>
-
-        <section>
-            <h2 class="sec-label">Mentoring</h2>
-            <ul class="bullets">
-                <li>Led planning and development of onboarding sessions tailored for interns and new hires.</li>
-                <li>Enabled <strong>2 interns and 10 new hires</strong> to contribute effectively within 2 months through structured knowledge transfer.</li>
-            </ul>
-        </section>
-
-    </aside>
-
-    <!-- RIGHT: EXPERIENCE -->
-    <main class="main-col">
-        <h2 class="sec-label">Experience</h2>
+    <section class="experience" aria-labelledby="exp-h">
+        <h2 class="sec-label" id="exp-h">Experience</h2>
 
         <div class="company">
             <div class="co-hdr">
-                <span class="co-name">Akamai Technologies</span>
-                <span class="co-tenure" data-since={AKAMAI_START} data-fmt="ym">{fmtTenure(AKAMAI_START, 'ym')}</span>
+                <h3 class="co-name">Akamai Technologies</h3>
+                <span class="co-tenure" data-since={AKAMAI_START} data-fmt="ym">{since(AKAMAI_START, 'ym')}</span>
             </div>
             <div class="roles">
                 <div class="role-row">
@@ -267,8 +150,8 @@ const person = {
 
         <div class="company">
             <div class="co-hdr">
-                <span class="co-name">Tech Mahindra</span>
-                <span class="co-tenure">3 yrs 9 mo</span>
+                <h3 class="co-name">Tech Mahindra</h3>
+                <span class="co-tenure">{span('2012-05', '2016-01')}</span>
             </div>
             <div class="roles">
                 <div class="role-row last">
@@ -286,8 +169,8 @@ const person = {
 
         <div class="company last">
             <div class="co-hdr">
-                <span class="co-name">BT (British Telecom)</span>
-                <span class="co-tenure">4 mo</span>
+                <h3 class="co-name">BT (British Telecom)</h3>
+                <span class="co-tenure">{span('2015-05', '2015-08')}</span>
             </div>
             <p class="co-sub">4-month contract · Belfast, UK</p>
             <div class="roles">
@@ -302,30 +185,133 @@ const person = {
                 </div>
             </div>
         </div>
+    </section>
 
-    </main>
+    <section class="skills" aria-labelledby="skills-h">
+        <h2 class="sec-label" id="skills-h">Skills</h2>
+        <div class="skill-table">
+            <span class="sk-cat">Security</span>
+            <div class="sk-pills">
+                <span class="pill">Bot Detection</span>
+                <span class="pill">Fraud Prevention</span>
+                <span class="pill">Web Scraping Detection</span>
+                <span class="pill">API Security</span>
+                <span class="pill">DDoS Mitigation</span>
+                <span class="pill">WAF</span>
+                <span class="pill">DNS Architecture</span>
+                <span class="pill">Edge Security</span>
+                <span class="pill">SSL / TLS</span>
+                <span class="pill">Rate Limiting</span>
+                <span class="pill">Credential Stuffing Prevention</span>
+                <span class="pill">Account Takeover (ATO)</span>
+            </div>
+            <span class="sk-cat">Engineering</span>
+            <div class="sk-pills">
+                <span class="pill">Python</span>
+                <span class="pill">REST APIs</span>
+                <span class="pill">API Gateway</span>
+                <span class="pill">CI/CD</span>
+                <span class="pill">Akamai as Code</span>
+                <span class="pill">Akamai CDN</span>
+                <span class="pill">Cloud Migration</span>
+                <span class="pill">DevOps</span>
+                <span class="pill">Web Performance</span>
+            </div>
+            <span class="sk-cat">Cloud</span>
+            <div class="sk-pills">
+                <span class="pill">AWS</span>
+                <span class="pill">Azure</span>
+                <span class="pill">Google Cloud</span>
+            </div>
+            <span class="sk-cat">Other</span>
+            <div class="sk-pills">
+                <span class="pill">Solutions Architecture</span>
+                <span class="pill">Technical Product Management</span>
+                <span class="pill">Pre-Sales Engineering</span>
+                <span class="pill">Customer Engineering</span>
+                <span class="pill">Cross-functional Leadership</span>
+                <span class="pill">Enterprise Integration</span>
+                <span class="pill">Agile / SCRUM</span>
+            </div>
+        </div>
+    </section>
 </div>
 
-<footer>
-    <span>© {new Date().getFullYear()} Abhilash Honnavalli Puttaiah</span>
-    <div class="foot-links">
-        <a href="mailto:abilashhp69@gmail.com">abilashhp69@gmail.com</a>
-        <a href="https://linkedin.com/in/abilashhp" target="_blank" rel="noopener">LinkedIn</a>
-        <a href="https://github.com/abilashhp" target="_blank" rel="noopener">GitHub</a>
-        <a href="/tools">Tools</a>
+<!-- ── THINGS I'VE BUILT ── -->
+<section class="band" aria-labelledby="built-h">
+    <div class="band-inner">
+        <div class="band-hdr">
+            <h2 class="sec-label" id="built-h">Things I've built</h2>
+            <a href="/tools/" class="band-more">All tools →</a>
+        </div>
+        <ul class="built-grid">
+            {built.map((b) => (
+                <li class="built-card">
+                    <span class="built-icon" aria-hidden="true">{b.icon}</span>
+                    <h3><a href={b.href} class="built-link">{b.name}</a></h3>
+                    <p>{b.desc}</p>
+                    {b.source && <a href={b.source} target="_blank" rel="noopener" class="built-src">Source on GitHub ↗</a>}
+                </li>
+            ))}
+        </ul>
     </div>
-</footer>
+</section>
+
+<!-- ── EDUCATION · AWARDS · CERTIFICATIONS · MENTORING ── -->
+<div class="creds">
+    <section aria-labelledby="edu-h">
+        <h2 class="sec-label" id="edu-h">Education</h2>
+        <div class="edu-list">
+            <div class="edu-row">
+                <p class="edu-deg">M.S. Telecommunications &amp; Software Eng.</p>
+                <p class="edu-school">BITS Pilani &nbsp;·&nbsp; 2013–2015</p>
+            </div>
+            <div class="edu-row">
+                <p class="edu-deg">B.E. Telecommunications Engineering</p>
+                <p class="edu-school">Visvesvaraya Technological University &nbsp;·&nbsp; 2007–2011</p>
+            </div>
+        </div>
+    </section>
+
+    <section aria-labelledby="awards-h">
+        <h2 class="sec-label" id="awards-h">Awards</h2>
+        <ul class="award-list">
+            <li><span aria-hidden="true">🏆</span> Akamai STG Thunderclap Award — recognised for thoroughness in Content Protector beta delivery</li>
+            <li><span aria-hidden="true">🌟</span> "Most Impactful Person" — recognised by VP of Global Services among 210-member team</li>
+            <li><span aria-hidden="true">⭐</span> Spot Award — SVP Global Services, for migrating 10 Instart CDN customers under deadline</li>
+            <li><span aria-hidden="true">🥈</span> Webex Bot Hackathon Runner Up — 2025 (time tracking tool for billing accuracy)</li>
+        </ul>
+    </section>
+
+    <section aria-labelledby="certs-h">
+        <h2 class="sec-label" id="certs-h">Certifications</h2>
+        <ul class="award-list">
+            <li><span aria-hidden="true">☁️</span> AWS Certified Solutions Architect – Associate</li>
+            <li><span aria-hidden="true">☁️</span> AWS Certified Developer – Associate</li>
+            <li><span aria-hidden="true">☁️</span> Microsoft Certified: Azure Fundamentals</li>
+            <li><span aria-hidden="true">☁️</span> Google Cloud Associate Cloud Engineer</li>
+        </ul>
+    </section>
+
+    <section aria-labelledby="mentor-h">
+        <h2 class="sec-label" id="mentor-h">Mentoring</h2>
+        <ul class="bullets">
+            <li>Led planning and development of onboarding sessions tailored for interns and new hires.</li>
+            <li>Enabled <strong>2 interns and 10 new hires</strong> to contribute effectively within 2 months through structured knowledge transfer.</li>
+        </ul>
+    </section>
+</div>
 
 <script is:inline>
-    // Same arithmetic as fmtTenure() in the frontmatter.
+    // Same arithmetic as the frontmatter: inclusive months since data-since.
     (() => {
         const now = new Date();
         for (const el of document.querySelectorAll('[data-since]')) {
             const [y, m] = el.dataset.since.split('-').map(Number);
-            const n = (now.getFullYear() - y) * 12 + (now.getMonth() + 1 - m);
-            el.textContent = el.dataset.fmt === 'years' ? String(Math.floor(n / 12))
-                : el.dataset.fmt === 'years1' ? (Math.floor(n / 12 * 10) / 10).toFixed(1)
-                : `${Math.floor(n / 12)} yrs ${n % 12} mo`;
+            const n = (now.getFullYear() - y) * 12 + (now.getMonth() + 1 - m) + 1;
+            const yrs = Math.floor(n / 12), mo = n % 12;
+            el.textContent = el.dataset.fmt === 'years' ? String(yrs)
+                : [yrs && `${yrs} yrs`, mo && `${mo} mo`].filter(Boolean).join(' ');
         }
     })();
 </script>
@@ -333,27 +319,10 @@ const person = {
 </Layout>
 
 <style>
-/* ─── NAV ─────────────────────────────────────── */
-nav {
-    position: sticky; top: 0; z-index: 100;
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 0 48px; height: 56px;
-    background: rgba(9,9,11,0.94);
-    backdrop-filter: blur(16px);
-    border-bottom: 1px solid rgba(255,255,255,0.06);
-}
-.brand { font-size: 0.9rem; font-weight: 700; color: #fafafa; letter-spacing: -0.01em; white-space: nowrap; }
-.brand:hover { text-decoration: none; color: #a1a1aa; }
-.nav-right { display: flex; align-items: center; gap: 28px; }
-.nav-right a { font-size: 0.825rem; font-weight: 500; color: #a1a1aa; transition: color 0.15s; }
-.nav-right a:hover { color: #fafafa; text-decoration: none; }
-.nav-dl { border: 1px solid rgba(59,130,246,0.35) !important; color: #60a5fa !important; padding: 5px 14px; border-radius: 6px; }
-.nav-dl:hover { background: rgba(59,130,246,0.08); color: #93c5fd !important; }
-
 /* ─── HERO ────────────────────────────────────── */
 .hero {
     position: relative; overflow: hidden;
-    padding: 96px 48px 80px;
+    padding: 80px 48px 64px;
     border-bottom: 1px solid rgba(255,255,255,0.06);
 }
 .hero-glow {
@@ -364,14 +333,20 @@ nav {
 }
 .hero-inner { max-width: 1200px; margin: 0 auto; position: relative; text-align: center; }
 
-.avail-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; font-weight: 500; color: #a1a1aa; margin-bottom: 24px; }
+.avail-badge {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 0.8rem; font-weight: 500; color: #d4d4d8;
+    padding: 6px 14px; margin-bottom: 24px;
+    border: 1px solid rgba(34,197,94,0.3); border-radius: 999px; background: rgba(34,197,94,0.06);
+}
+.avail-dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 0 3px rgba(34,197,94,0.18); flex-shrink: 0; }
 
 h1 { font-size: clamp(2.8rem, 5vw, 4.2rem); font-weight: 800; letter-spacing: -0.04em; line-height: 1.05; color: #fafafa; margin-bottom: 16px; }
 .role-line { font-size: 1.15rem; font-weight: 600; color: #60a5fa; margin-bottom: 8px; letter-spacing: -0.01em; }
 .role-sub { font-size: 0.85rem; font-weight: 500; color: #8b8b94; margin-bottom: 20px; letter-spacing: 0.02em; }
-.tagline { font-size: 1.05rem; color: #a1a1aa; line-height: 1.8; max-width: 600px; margin: 0 auto 36px; }
+.tagline { font-size: 1.05rem; color: #a1a1aa; line-height: 1.8; max-width: 620px; margin: 0 auto 36px; }
 
-.hero-btns { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 52px; justify-content: center; }
+.hero-btns { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 48px; justify-content: center; }
 
 .btn-primary { display: inline-flex; align-items: center; padding: 12px 26px; background: #2563eb; color: #fff; font-size: 0.925rem; font-weight: 600; border-radius: 8px; transition: background 0.15s, transform 0.1s; }
 .btn-primary:hover { background: #1d4ed8; text-decoration: none; color: #fff; transform: translateY(-1px); }
@@ -380,87 +355,30 @@ h1 { font-size: clamp(2.8rem, 5vw, 4.2rem); font-weight: 800; letter-spacing: -0
 .btn-ghost { display: inline-flex; align-items: center; padding: 11px 20px; border: 1px solid rgba(255,255,255,0.12); color: #a1a1aa; font-size: 0.875rem; font-weight: 500; border-radius: 8px; transition: border-color 0.15s, color 0.15s; }
 .btn-ghost:hover { border-color: rgba(255,255,255,0.28); color: #e4e4e7; text-decoration: none; }
 
-.metrics { display: flex; align-items: stretch; border: 1px solid rgba(255,255,255,0.07); border-radius: 12px; overflow: hidden; max-width: 800px; margin: 0 auto; }
-.metric { flex: 1; padding: 20px 28px; display: flex; flex-direction: column; gap: 5px; }
-.metric-sep { width: 1px; background: rgba(255,255,255,0.06); flex-shrink: 0; }
-.metric-n { font-size: 1.65rem; font-weight: 800; letter-spacing: -0.04em; color: #fafafa; line-height: 1; }
-.metric-l { font-size: 0.7rem; color: #8b8b94; line-height: 1.4; }
-
-/* ─── KEY ACHIEVEMENTS ───────────────────────── */
+/* One row of highlights (previously a metric strip plus a highlight strip saying the same things). */
 .highlights {
-    border-bottom: 1px solid rgba(255,255,255,0.06);
-    background: rgba(255,255,255,0.015);
-    padding: 32px 48px;
+    list-style: none; display: grid; grid-template-columns: repeat(4, 1fr);
+    border: 1px solid rgba(255,255,255,0.07); border-radius: 12px; overflow: hidden;
+    max-width: 1000px; margin: 0 auto; text-align: left;
 }
+.hl-card { display: flex; flex-direction: column; gap: 4px; padding: 20px 22px; border-left: 1px solid rgba(255,255,255,0.06); }
+.hl-card:first-child { border-left: none; }
+.hl-n { font-size: 1.65rem; font-weight: 800; letter-spacing: -0.04em; color: #fafafa; line-height: 1.1; }
+.hl-title { font-size: 0.8rem; font-weight: 600; color: #d4d4d8; }
+.hl-desc { font-size: 0.75rem; color: #a1a1aa; line-height: 1.5; margin-top: 2px; }
 
-.highlights-inner {
-    max-width: 1200px;
-    margin: 0 auto;
-    display: flex;
-    align-items: stretch;
-    gap: 0;
-}
-
-.hl-card {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 0 32px;
-}
-
-.hl-card:first-child { padding-left: 0; }
-.hl-card:last-child  { padding-right: 0; }
-
-.hl-divider {
-    width: 1px;
-    background: rgba(255,255,255,0.07);
-    flex-shrink: 0;
-}
-
-.hl-icon {
-    font-size: 1.25rem;
-    margin-bottom: 2px;
-    line-height: 1;
-}
-
-.hl-title {
-    font-size: 0.875rem;
-    font-weight: 700;
-    color: #e4e4e7;
-    letter-spacing: -0.01em;
-}
-
-.hl-desc {
-    font-size: 0.775rem;
-    color: #a1a1aa;
-    line-height: 1.55;
-}
-
-/* ─── TWO-COLUMN LAYOUT ───────────────────────── */
+/* ─── ABOUT + EXPERIENCE + SKILLS ─────────────── */
 .page {
-    max-width: 1200px;
-    margin: 0 auto;
-    padding: 56px 48px 80px;
-    display: grid;
-    grid-template-columns: 300px 1fr;
-    gap: 64px;
+    max-width: 1200px; margin: 0 auto; padding: 56px 48px 64px;
+    display: grid; grid-template-columns: minmax(0, 1fr) 320px; column-gap: 64px; row-gap: 40px;
+    grid-template-areas: "exp about" "exp skills";
+    grid-template-rows: auto 1fr;
     align-items: start;
 }
+.about { grid-area: about; }
+.experience { grid-area: exp; }
+.skills { grid-area: skills; }
 
-/* ─── SIDEBAR ─────────────────────────────────── */
-.sidebar {
-    position: sticky;
-    top: 72px;
-    display: flex;
-    flex-direction: column;
-    gap: 40px;
-}
-
-/* ─── MAIN COLUMN ─────────────────────────────── */
-.main-col { display: flex; flex-direction: column; gap: 0; }
-
-/* ─── SECTION LABEL ───────────────────────────── */
 .sec-label {
     font-size: 0.72rem; font-weight: 700; letter-spacing: 0.1em;
     text-transform: uppercase; color: #a1a1aa;
@@ -468,41 +386,25 @@ h1 { font-size: clamp(2.8rem, 5vw, 4.2rem); font-weight: 800; letter-spacing: -0
     border-bottom: 1px solid rgba(255,255,255,0.08);
 }
 
-/* ─── ABOUT ───────────────────────────────────── */
 .prose p { font-size: 0.875rem; color: #a1a1aa; line-height: 1.8; margin-bottom: 12px; }
 .prose p:last-child { margin-bottom: 0; }
 .prose strong { color: #e4e4e7; font-weight: 600; }
 .prose em { color: #a78bfa; font-style: normal; }
 
-/* ─── SKILLS ──────────────────────────────────── */
 .skill-table { display: grid; grid-template-columns: 80px 1fr; gap: 10px 16px; align-items: start; }
 .sk-cat { font-size: 0.725rem; font-weight: 500; color: #8b8b94; padding-top: 4px; }
 .sk-pills { display: flex; flex-wrap: wrap; gap: 5px; }
 .pill { font-size: 0.72rem; color: #a1a1aa; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.07); padding: 3px 9px; border-radius: 4px; font-weight: 500; }
 
-/* ─── EDUCATION ───────────────────────────────── */
-.edu-list { display: flex; flex-direction: column; gap: 14px; }
-.edu-row { display: flex; flex-direction: column; gap: 2px; }
-.edu-deg { font-size: 0.825rem; font-weight: 600; color: #d4d4d8; line-height: 1.4; }
-.edu-school { font-size: 0.775rem; color: #8b8b94; }
-
-/* ─── AWARDS ──────────────────────────────────── */
-.award-list { list-style: none; display: flex; flex-direction: column; gap: 9px; }
-.award-list li { font-size: 0.825rem; color: #a1a1aa; display: flex; align-items: flex-start; gap: 8px; line-height: 1.5; }
-
-/* ─── EXPERIENCE ──────────────────────────────── */
 .company { padding-bottom: 36px; margin-bottom: 36px; border-bottom: 1px solid rgba(255,255,255,0.05); }
 .company.last { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
-
-.co-hdr { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 6px; }
+.co-hdr { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
 .co-name { font-size: 0.95rem; font-weight: 700; color: #e4e4e7; letter-spacing: -0.01em; }
-.co-tenure { font-size: 0.72rem; color: #8b8b94; }
+.co-tenure { font-size: 0.72rem; color: #8b8b94; white-space: nowrap; }
 .co-sub { font-size: 0.75rem; color: #8b8b94; font-style: italic; margin-bottom: 14px; }
-
 .roles { display: flex; flex-direction: column; }
 .role-row { padding: 14px 0; border-bottom: 1px solid rgba(255,255,255,0.04); }
 .role-row.last { border-bottom: none; padding-bottom: 0; }
-
 .role-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 10px; flex-wrap: wrap; }
 .role-title { font-size: 0.875rem; font-weight: 600; color: #d4d4d8; }
 .role-title em { font-style: normal; font-weight: 400; color: #8b8b94; }
@@ -510,34 +412,66 @@ h1 { font-size: clamp(2.8rem, 5vw, 4.2rem); font-weight: 800; letter-spacing: -0
 
 .bullets { list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .bullets li { font-size: 0.875rem; color: #a1a1aa; line-height: 1.65; padding-left: 16px; position: relative; }
-.bullets li::before { content: '–'; position: absolute; left: 0; color: #3f3f46; }
+.bullets li::before { content: '–'; position: absolute; left: 0; color: #52525b; }
 .bullets strong { color: #d4d4d8; font-weight: 600; }
 
-/* ─── FOOTER ──────────────────────────────────── */
-footer { border-top: 1px solid rgba(255,255,255,0.06); padding: 24px 48px; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; font-size: 0.8rem; color: #8b8b94; }
-.foot-links { display: flex; gap: 20px; }
-.foot-links a { color: #8b8b94; font-size: 0.8rem; transition: color 0.15s; }
-.foot-links a:hover { color: #a1a1aa; text-decoration: none; }
+/* ─── THINGS I'VE BUILT ───────────────────────── */
+.band { border-top: 1px solid rgba(255,255,255,0.06); border-bottom: 1px solid rgba(255,255,255,0.06); background: rgba(255,255,255,0.015); }
+.band-inner { max-width: 1200px; margin: 0 auto; padding: 48px 48px 56px; }
+.band-hdr { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; border-bottom: 1px solid rgba(255,255,255,0.08); margin-bottom: 22px; }
+.band-hdr .sec-label { border-bottom: none; margin-bottom: 0; }
+.band-more { font-size: 0.8rem; color: #8b9ab0; padding-bottom: 12px; }
+.band-more:hover { color: #e4e4e7; text-decoration: none; }
+.built-grid { list-style: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.built-card {
+    position: relative; display: flex; flex-direction: column; gap: 8px;
+    padding: 22px; border-radius: 12px;
+    background: #111a2e; border: 1px solid rgba(255,255,255,0.07);
+    transition: border-color 0.15s, transform 0.15s;
+}
+.built-card:hover { border-color: rgba(96,165,250,0.5); transform: translateY(-2px); }
+.built-icon { font-size: 1.5rem; line-height: 1; }
+.built-card h3 { font-size: 0.95rem; font-weight: 700; }
+/* The whole card is clickable through the title link's ::after; the source link sits above it. */
+.built-link { color: #e4e4e7; }
+.built-link::after { content: ''; position: absolute; inset: 0; border-radius: 12px; }
+.built-link:hover { text-decoration: none; color: #fff; }
+.built-card p { font-size: 0.825rem; color: #a1a1aa; line-height: 1.6; flex: 1; }
+.built-src { position: relative; z-index: 1; font-size: 0.775rem; color: #8b9ab0; align-self: flex-start; padding: 2px 0; }
+.built-src:hover { color: #e4e4e7; }
+
+/* ─── EDUCATION · AWARDS · CERTS · MENTORING ──── */
+.creds {
+    max-width: 1200px; margin: 0 auto; padding: 48px 48px 72px;
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 40px;
+}
+.edu-list { display: flex; flex-direction: column; gap: 14px; }
+.edu-row { display: flex; flex-direction: column; gap: 2px; }
+.edu-deg { font-size: 0.825rem; font-weight: 600; color: #d4d4d8; line-height: 1.4; }
+.edu-school { font-size: 0.775rem; color: #8b8b94; }
+.award-list { list-style: none; display: flex; flex-direction: column; gap: 9px; }
+.award-list li { font-size: 0.825rem; color: #a1a1aa; display: flex; align-items: flex-start; gap: 8px; line-height: 1.5; }
+.creds .bullets li { font-size: 0.825rem; }
 
 /* ─── RESPONSIVE ──────────────────────────────── */
+@media (max-width: 1000px) {
+    .highlights { grid-template-columns: repeat(2, 1fr); }
+    .hl-card:nth-child(3) { border-left: none; }
+    .hl-card:nth-child(n+3) { border-top: 1px solid rgba(255,255,255,0.06); }
+    .creds { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 900px) {
-    .page { grid-template-columns: 1fr; gap: 48px; padding: 48px 24px 64px; }
-    .sidebar { position: static; }
-    nav { padding: 0 24px; }
-    .hero { padding: 60px 24px 52px; }
-    .highlights { padding: 28px 24px; }
-    .highlights-inner { flex-wrap: wrap; gap: 20px; }
-    .hl-card { min-width: calc(50% - 10px); padding: 0; }
-    .hl-divider { display: none; }
-    footer { padding: 24px; }
+    .hero { padding: 56px 24px 48px; }
+    .page { grid-template-columns: minmax(0, 1fr); grid-template-areas: "about" "exp" "skills"; grid-template-rows: auto; padding: 48px 24px 56px; row-gap: 48px; }
+    .band-inner { padding: 40px 24px 48px; }
+    .built-grid { grid-template-columns: 1fr; }
+    .creds { padding: 40px 24px 56px; }
 }
 @media (max-width: 600px) {
-    .nav-right { gap: 16px; }
-    .nav-right a { white-space: nowrap; }
-    .nav-ext { display: none; } /* GitHub/LinkedIn are in the hero buttons */
     h1 { font-size: 2.2rem; }
-    .metrics { flex-wrap: wrap; }
-    .metric { min-width: 45%; }
-    .metric-sep { display: none; }
+    .highlights { grid-template-columns: 1fr; }
+    .hl-card { border-left: none; }
+    .hl-card + .hl-card { border-top: 1px solid rgba(255,255,255,0.06); }
+    .creds { grid-template-columns: minmax(0, 1fr); gap: 36px; }
 }
 </style>

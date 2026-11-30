@@ -3,19 +3,12 @@ import Layout from '../../layouts/Layout.astro';
 ---
 
 <Layout
-    title="Bot Signal Inspector — Abhilash HP"
+    title="Bot Signal Inspector — Abhilash H P"
+    section="tools"
     description="Analyze your browser's bot detection signals. See what automated browser detection systems look for in real time."
 >
 
-<nav>
-    <a href="/tools" class="nav-back">← Tools</a>
-    <div class="nav-links">
-        <a href="https://github.com/abilashhp" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://linkedin.com/in/abilashhp" target="_blank" rel="noopener">LinkedIn</a>
-    </div>
-</nav>
-
-<main>
+<div class="bsi">
     <header class="page-header">
         <h1>Bot Signal Inspector</h1>
         <p class="subtitle">See the browser signals that bot detection systems analyze in real time.</p>
@@ -54,25 +47,13 @@ import Layout from '../../layouts/Layout.astro';
         <button class="btn-rescan" id="btn-rescan">↻ Re-scan</button>
         <span class="footer-note">Try opening this page in a headless browser or Puppeteer script to see the score drop.</span>
     </div>
-</main>
+</div>
 
 </Layout>
 
 <style>
-nav {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 0 40px; height: 52px;
-    border-bottom: 1px solid var(--border);
-    position: sticky; top: 0; z-index: 10;
-    background: rgba(15,23,42,0.92); backdrop-filter: blur(8px);
-}
-.nav-back { color: var(--muted); font-size: 0.875rem; transition: color 0.15s; }
-.nav-back:hover { color: var(--text); text-decoration: none; }
-.nav-links { display: flex; gap: 20px; font-size: 0.875rem; }
-.nav-links a { color: var(--muted); transition: color 0.15s; }
-.nav-links a:hover { color: var(--text); text-decoration: none; }
 
-main { max-width: 900px; margin: 0 auto; padding: 56px 24px 80px; }
+.bsi { max-width: 900px; margin: 0 auto; padding: 56px 24px 80px; }
 
 .page-header { margin-bottom: 36px; }
 .page-header h1 {
@@ -169,8 +150,7 @@ main { max-width: 900px; margin: 0 auto; padding: 56px 24px 80px; }
 :global(.sig-desc)   { font-size: 0.68rem; color: #8291a7; line-height: 1.4; font-style: italic; }
 
 @media (max-width: 640px) {
-    nav { padding: 0 16px; }
-    main { padding: 36px 16px 60px; }
+    .bsi { padding: 36px 16px 60px; }
     .score-card { gap: 18px; padding: 18px 20px; }
     :global(.signals-grid) { grid-template-columns: minmax(0, 1fr); }
 }

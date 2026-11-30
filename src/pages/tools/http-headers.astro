@@ -2,12 +2,7 @@
 import Layout from '../../layouts/Layout.astro';
 ---
 
-<Layout title="HTTP Headers — iamabhilash.in" description="Inspect request headers your browser sends and response headers from any URL, with security analysis.">
-
-<nav>
-    <a href="/tools" class="nav-back">← Tools</a>
-    <a href="/" class="nav-home">iamabhilash.in</a>
-</nav>
+<Layout title="HTTP Headers — Abhilash H P" section="tools" description="Inspect request headers your browser sends and response headers from any URL, with security analysis.">
 
 <div class="page">
 
@@ -39,6 +34,7 @@ import Layout from '../../layouts/Layout.astro';
             <input type="url" id="url-input" placeholder="https://example.com" spellcheck="false" autocomplete="off" />
             <button class="btn-inspect" id="btn-inspect">Inspect →</button>
         </div>
+        <p class="url-note">Fetched by this site's server (on Cloudflare), so you see every header, not just the few browsers expose to other sites. Redirects are followed and shown; private and internal addresses are refused.</p>
         <div id="url-out"></div>
     </div>
 
@@ -50,15 +46,6 @@ import Layout from '../../layouts/Layout.astro';
      and Astro's scoped styles only match elements present at build time. -->
 <style is:global>
 /* ── Nav ── */
-nav {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 0 40px; height: 52px;
-    background: rgba(9,9,11,0.94); backdrop-filter: blur(12px);
-    border-bottom: 1px solid rgba(255,255,255,0.06);
-    position: sticky; top: 0; z-index: 50;
-}
-.nav-back, .nav-home { font-size: 0.85rem; color: #8291a7; transition: color 0.15s; }
-.nav-back:hover, .nav-home:hover { color: #e4e4e7; text-decoration: none; }
 
 /* ── Page ── */
 .page { max-width: 900px; margin: 0 auto; padding: 40px 24px 80px; }
@@ -194,22 +181,12 @@ h1 {
 .sec-hdr-val  { font-size: 0.68rem; color: #8291a7; display: block; word-break: break-all; line-height: 1.4; }
 .sec-hdr-miss { font-size: 0.68rem; color: #8291a7; display: block; font-style: italic; }
 
-/* ── CORS error ── */
-.cors-block {
-    background: #1e293b; border: 1px solid #334155; border-radius: 12px;
-    padding: 32px 28px; text-align: center; margin-top: 8px;
-}
-.cors-block-icon  { font-size: 2rem; margin-bottom: 10px; }
-.cors-block-title { font-size: 1rem; font-weight: 700; color: #facc15; margin-bottom: 8px; }
-.cors-block-desc  { font-size: 0.82rem; color: #94a3b8; line-height: 1.6; margin-bottom: 20px; max-width: 480px; margin-left: auto; margin-right: auto; }
-.cors-block-hint  { font-size: 0.72rem; color: #8291a7; margin-bottom: 8px; }
-.curl-row {
-    display: flex; align-items: center; gap: 10px;
-    background: #020617; border-radius: 8px; padding: 12px 16px;
-    margin: 0 auto 16px; max-width: 520px;
-}
-.curl-row code { font-family: 'Menlo','Monaco', monospace; font-size: 0.8rem; color: #e2e8f0; flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cors-block-alt { font-size: 0.72rem; color: #8291a7; }
+/* ── Redirect chain + note ── */
+.url-note { font-size: 0.75rem; color: #8291a7; line-height: 1.5; margin: -4px 0 14px; }
+.redirects { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; font-size: 0.75rem; color: #94a3b8; }
+.redirects-title { font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; font-size: 0.66rem; color: #94a3b8; margin-bottom: 6px; }
+.redirect-hop { font-family: 'Menlo','Monaco', monospace; word-break: break-all; line-height: 1.6; }
+.redirect-hop b { color: #fbbf24; font-weight: 600; margin-right: 6px; }
 
 /* ── Loading / error ── */
 .loading-block {
@@ -229,7 +206,6 @@ h1 {
 @keyframes spin { to { transform: rotate(360deg); } }
 
 @media (max-width: 640px) {
-    nav { padding: 0 16px; }
     .page { padding: 24px 14px 60px; }
     .hdr-row { grid-template-columns: 1fr; }
     .hdr-name { border-right: none; border-bottom: 1px solid #1a2535; padding-bottom: 6px; }
@@ -243,7 +219,7 @@ h1 {
 <script>
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function esc(s) {
-    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
 function copyBtn(value) {
@@ -305,31 +281,22 @@ document.querySelectorAll('.tab').forEach(t => {
 // ── My Browser Headers ────────────────────────────────────────────────────────
 let browserEntries = [];
 
-// Multiple echo services tried in order — first success wins
-const ECHO_ENDPOINTS = [
-    { url: 'https://httpbun.com/headers',    parse: d => d.headers },
-    { url: 'https://httpbin.org/headers',    parse: d => d.headers },
-    { url: 'https://httpbingo.org/headers',  parse: d => d.headers },
-];
-
 async function loadBrowserHeaders() {
     const out = document.getElementById('browser-out');
     out.innerHTML = '<div class="loading-block"><span class="spinner"></span>Fetching your headers…</div>';
 
-    for (const ep of ECHO_ENDPOINTS) {
-        try {
-            const resp = await fetch(ep.url, { signal: AbortSignal.timeout(5000) });
-            if (!resp.ok) continue;
-            const data = await resp.json();
-            const raw  = ep.parse(data);
-            browserEntries = Object.entries(raw).sort((a,b) => a[0].localeCompare(b[0]));
+    // Echoed by this site (functions/api/request-headers.js); nothing goes to a third party.
+    try {
+        const resp = await fetch('/api/request-headers', { signal: AbortSignal.timeout(5000), cache: 'no-store' });
+        if (resp.ok) {
+            browserEntries = (await resp.json()).headers;
             out.innerHTML = '';
             out.appendChild(headerTable(browserEntries));
             return;
-        } catch { /* try next */ }
-    }
+        }
+    } catch { /* fall back below */ }
 
-    // All remote endpoints failed — fall back to browser navigator APIs
+    // The echo failed — fall back to browser navigator APIs
     const langs = (navigator.languages || [navigator.language]).join(', ');
     const fallback = {
         'user-agent':       navigator.userAgent,
@@ -340,7 +307,7 @@ async function loadBrowserHeaders() {
     out.innerHTML = '';
     const note = document.createElement('div');
     note.style.cssText = 'font-size:0.75rem;color:#8291a7;margin-bottom:10px;padding:10px 14px;background:#1e293b;border-radius:8px;border:1px solid #334155';
-    note.textContent = 'Echo services unreachable — showing partial headers available via browser APIs. Headers like Accept-Encoding are set by the browser internally and cannot be read by JavaScript.';
+    note.textContent = 'Couldn\'t reach the header echo — showing partial headers available via browser APIs. Headers like Accept-Encoding are set by the browser internally and cannot be read by JavaScript.';
     out.appendChild(note);
     out.appendChild(headerTable(browserEntries));
 }
@@ -389,29 +356,33 @@ async function inspectUrl() {
     out.innerHTML = '<div class="loading-block"><span class="spinner"></span>Fetching…</div>';
     btn.disabled  = true;
 
-    const t0 = performance.now();
     try {
-        const resp = await fetch(rawUrl, { mode: 'cors' });
-        const ms   = Math.round(performance.now() - t0);
-
-        const hdrs = {};
-        resp.headers.forEach((v, k) => { hdrs[k.toLowerCase()] = v; });
-
-        renderUrlResult(out, url.hostname, resp.status, resp.statusText, hdrs, ms, rawUrl);
-    } catch(e) {
-        const ms = Math.round(performance.now() - t0);
-        if (e instanceof TypeError) {
-            renderCorsError(out, rawUrl, url.hostname);
-        } else {
-            out.innerHTML = `<div class="error-block">Request failed (${ms}ms): ${esc(e.message)}</div>`;
+        const resp = await fetch(`/api/headers?url=${encodeURIComponent(rawUrl)}`, { signal: AbortSignal.timeout(30000) });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+            out.innerHTML = `<div class="error-block">${esc(data.error || `Lookup failed (HTTP ${resp.status}).`)}</div>`;
+            return;
         }
+        const hdrs = {};
+        for (const [k, v] of data.headers) hdrs[k] = hdrs[k] === undefined ? v : `${hdrs[k]}, ${v}`;
+        renderUrlResult(out, new URL(data.finalUrl).hostname, data.status, data.statusText, hdrs, data.ms, data.redirects);
+    } catch (e) {
+        out.innerHTML = `<div class="error-block">Request failed: ${esc(e.name === 'TimeoutError' ? 'no answer within 30s' : e.message)}</div>`;
     } finally {
         btn.disabled = false;
     }
 }
 
-function renderUrlResult(out, hostname, status, statusText, hdrs, ms, rawUrl) {
+function renderUrlResult(out, hostname, status, statusText, hdrs, ms, redirects = []) {
     out.innerHTML = '';
+
+    if (redirects.length) {
+        const r = document.createElement('div');
+        r.className = 'redirects';
+        r.innerHTML = `<div class="redirects-title">Redirects followed</div>` + redirects.map((h) =>
+            `<div class="redirect-hop"><b>${esc(h.status)}</b>${esc(h.url)} → ${esc(h.location)}</div>`).join('');
+        out.appendChild(r);
+    }
 
     // Status bar
     const statusCls = status < 300 ? 'ok' : status < 400 ? 'redirect' : 'err';
@@ -478,31 +449,6 @@ function renderUrlResult(out, hostname, status, statusText, hdrs, ms, rawUrl) {
     }
 }
 
-function renderCorsError(out, rawUrl, hostname) {
-    out.innerHTML = '';
-    const div = document.createElement('div');
-    div.className = 'cors-block';
-    div.innerHTML = `
-        <div class="cors-block-icon">⚠️</div>
-        <div class="cors-block-title">CORS Blocked</div>
-        <div class="cors-block-desc">
-            <strong>${esc(hostname)}</strong> does not allow cross-origin requests from the browser.
-            This is a browser security policy — the server returned no CORS headers, so the browser blocked the response.
-        </div>
-        <div class="cors-block-hint">Run this in your terminal to see the full response headers:</div>
-        <div class="curl-row">
-            <code>curl -sI "${esc(rawUrl)}"</code>
-            <button class="hdr-copy-btn" id="btn-copy-curl">Copy</button>
-        </div>
-        <div class="cors-block-alt">Or open DevTools → Network tab, reload the page, and click any request to inspect its headers.</div>`;
-
-    div.querySelector('#btn-copy-curl').addEventListener('click', function() {
-        navigator.clipboard.writeText(`curl -sI "${rawUrl}"`).catch(()=>{});
-        this.textContent = 'Copied!';
-        setTimeout(() => this.textContent = 'Copy', 1500);
-    });
-    out.appendChild(div);
-}
 
 document.getElementById('btn-inspect').addEventListener('click', inspectUrl);
 document.getElementById('url-input').addEventListener('keydown', e => {

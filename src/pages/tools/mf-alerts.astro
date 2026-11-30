@@ -3,7 +3,7 @@ import Layout from '../../layouts/Layout.astro';
 import MfNav from '../../components/MfNav.astro';
 ---
 
-<Layout title="MF Drawdown Alerts — iamabhilash.in" description="Mutual fund drawdown alerts." noindex>
+<Layout title="MF Drawdown Alerts — Abhilash H P" section="tools" description="Mutual fund drawdown alerts." noindex>
 
 <MfNav active="mf-alerts" />
 
@@ -15,16 +15,15 @@ import MfNav from '../../components/MfNav.astro';
 
     <section id="signin" class="card" hidden>
         <div class="label">Sign in</div>
-        <p class="hint">Enter your email. If it has access, you'll get a 6-digit code to sign in — no password.</p>
+        <p class="hint">Enter your email. If it has access, you'll get a one-time sign-in link — no password.</p>
         <form id="codeForm" class="row">
+            <label for="siEmail" class="sr-only">Email address</label>
             <input id="siEmail" type="email" autocomplete="email" placeholder="you@example.com" required>
-            <button class="btn primary" type="submit">Email me a code</button>
+            <button class="btn primary" type="submit">Email me a sign-in link</button>
         </form>
-        <form id="verifyForm" class="row" hidden>
-            <input id="siCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="6-digit code" required>
-            <button class="btn primary" type="submit">Sign in</button>
+        <div id="sentBox" class="row" hidden>
             <button class="btn" type="button" id="siBack">Use another email</button>
-        </form>
+        </div>
         <p id="siMsg" class="msg"></p>
         <div id="requestBox" hidden>
             <div class="label" style="margin-top:10px;">Request access</div>
@@ -169,7 +168,7 @@ import MfNav from '../../components/MfNav.astro';
     function showSignIn(message) {
         me = null;
         $('app').hidden = true; $('userBar').hidden = true; $('accessPanel').hidden = true; $('editor').hidden = true;
-        $('signin').hidden = false; $('codeForm').hidden = false; $('verifyForm').hidden = true; $('requestBox').hidden = true;
+        $('signin').hidden = false; $('codeForm').hidden = false; $('sentBox').hidden = true; $('requestBox').hidden = true;
         setMsg($('siMsg'), message || '', message ? 'err' : '');
     }
     async function showApp(user) {
@@ -185,30 +184,21 @@ import MfNav from '../../components/MfNav.astro';
         e.preventDefault();
         siEmail = $('siEmail').value.trim().toLowerCase();
         $('requestBox').hidden = true;
-        setMsg($('siMsg'), 'Sending code…');
+        setMsg($('siMsg'), 'Sending link…');
         try {
-            await api('auth/code', { method: 'POST', body: JSON.stringify({ email: siEmail }) });
-            $('codeForm').hidden = true; $('verifyForm').hidden = false; $('siCode').value = ''; $('siCode').focus();
-            setMsg($('siMsg'), `Code sent to ${siEmail} — check your inbox (and spam). It expires in 10 minutes.`, 'ok');
+            await api('auth/link', { method: 'POST', body: JSON.stringify({ email: siEmail }) });
+            $('codeForm').hidden = true; $('sentBox').hidden = false;
+            setMsg($('siMsg'), `Sign-in link sent to ${siEmail}. Open it on this device within 15 minutes (check spam too). It works once.`, 'ok');
         } catch (err) {
             setMsg($('siMsg'), err.message, 'err');
             if (err.body && err.body.noAccess) $('requestBox').hidden = false;
         }
     });
-    $('verifyForm').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        setMsg($('siMsg'), 'Checking…');
-        try {
-            const user = await api('auth/verify', { method: 'POST', body: JSON.stringify({ email: siEmail, code: $('siCode').value }) });
-            setMsg($('siMsg'), '');
-            await showApp(user);
-        } catch (err) { setMsg($('siMsg'), err.message, 'err'); }
-    });
     $('siBack').addEventListener('click', () => showSignIn());
     $('reqBtn').addEventListener('click', async () => {
         try {
             const r = await api('access/request', { method: 'POST', body: JSON.stringify({ email: siEmail, note: $('reqNote').value }) });
-            const text = { requested: "Request sent — you'll get an email once you're in.", pending: 'Your request is already waiting for approval.', already: 'This email already has access — ask for a code above.' }[r.status];
+            const text = { requested: "Request sent — you'll get an email once you're in.", pending: 'Your request is already waiting for approval.', already: 'This email already has access — ask for a sign-in link above.' }[r.status];
             setMsg($('siMsg'), text, 'ok');
             $('requestBox').hidden = true;
         } catch (err) { setMsg($('siMsg'), err.message, 'err'); }
@@ -594,7 +584,19 @@ import MfNav from '../../components/MfNav.astro';
         }
     });
 
-    api('me').then((u) => (u.email ? showApp(u) : showSignIn())).catch((err) => showSignIn(err.message));
+    // Arriving from a sign-in email: the token is in the fragment (never sent to servers).
+    // Take it out of the address bar first, so it isn't left in history or bookmarks.
+    const link = /(?:^#|&)signin=([A-Za-z0-9_-]{43})(?:&|$)/.exec(location.hash);
+    if (link) {
+        history.replaceState(null, '', location.pathname + location.search);
+        $('signin').hidden = false;
+        setMsg($('siMsg'), 'Signing you in…');
+        api('auth/verify', { method: 'POST', body: JSON.stringify({ token: link[1] }) })
+            .then((user) => { setMsg($('siMsg'), ''); return showApp(user); })
+            .catch((err) => showSignIn(err.message));
+    } else {
+        api('me').then((u) => (u.email ? showApp(u) : showSignIn())).catch((err) => showSignIn(err.message));
+    }
 })();
 </script>
 
@@ -606,6 +608,7 @@ import MfNav from '../../components/MfNav.astro';
 .page-hdr { text-align: center; margin-bottom: 28px; }
 h1 { font-size: 1.75rem; font-weight: 800; letter-spacing: -0.03em; margin-bottom: 8px; background: linear-gradient(135deg, #60a5fa, #a78bfa); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
 .sub { color: #a1a1aa; font-size: 0.85rem; max-width: 640px; margin: 0 auto; line-height: 1.6; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .userbar { display: flex; justify-content: flex-end; align-items: center; gap: 10px; font-size: 0.8rem; color: #a1a1aa; margin-bottom: 12px; }
 .userbar b { color: #e2e8f0; font-weight: 600; }
 #signin .row input, #grantForm input { flex: 1; min-width: 220px; }

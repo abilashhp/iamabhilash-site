@@ -2,12 +2,7 @@
 import Layout from '../../layouts/Layout.astro';
 ---
 
-<Layout title="DNS Lookup — iamabhilash.in" description="Query A, AAAA, MX, NS, TXT, SOA, PTR, SRV, CAA and more through Google and Cloudflare DNS-over-HTTPS, side by side, with dig-style output.">
-
-<nav>
-    <a href="/tools" class="nav-back">← Tools</a>
-    <a href="/" class="nav-home">iamabhilash.in</a>
-</nav>
+<Layout title="DNS Lookup — Abhilash H P" section="tools" description="Query A, AAAA, MX, NS, TXT, SOA, PTR, SRV, CAA and more through Google and Cloudflare DNS-over-HTTPS, side by side, with dig-style output.">
 
 <div class="page">
 
@@ -86,15 +81,6 @@ import Layout from '../../layouts/Layout.astro';
      and Astro's scoped styles only match elements present at build time. -->
 <style is:global>
 /* ── Nav ── */
-nav {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 0 40px; height: 52px;
-    background: rgba(9,9,11,0.94); backdrop-filter: blur(12px);
-    border-bottom: 1px solid rgba(255,255,255,0.06);
-    position: sticky; top: 0; z-index: 50;
-}
-.nav-back, .nav-home { font-size: 0.85rem; color: #8291a7; transition: color 0.15s; }
-.nav-back:hover, .nav-home:hover { color: #e4e4e7; text-decoration: none; }
 
 /* ── Page ── */
 .page { max-width: 720px; margin: 0 auto; padding: 40px 24px 80px; }
@@ -282,7 +268,6 @@ pre.dig-pre {
 @keyframes spin { to { transform: rotate(360deg); } }
 
 @media (max-width: 600px) {
-    nav { padding: 0 16px; }
     .page { padding: 24px 14px 60px; }
     .section { padding: 18px 16px; }
     .type-grid { grid-template-columns: repeat(3, 1fr); }
