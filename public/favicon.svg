@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <!-- "AH" monogram, drawn as paths so it renders the same everywhere. -->
+  <!-- "AB" monogram, drawn as paths so it renders the same everywhere. -->
   <defs>
     <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#60a5fa"/>
@@ -7,5 +7,5 @@
     </linearGradient>
   </defs>
   <rect width="32" height="32" rx="7" fill="#0f172a"/>
-  <path fill="url(#g)" fill-rule="evenodd" d="M4 25 9 7h3l5 18h-3l-.8-3H7.8L7 25ZM8.6 19h3.8l-1.9-7ZM19 7h3v7.5h3V7h3v18h-3v-7.5h-3V25h-3Z"/>
+  <path fill="url(#g)" fill-rule="evenodd" d="M4 25 9 7h3l5 18h-3l-.8-3H7.8L7 25ZM8.6 19h3.8l-1.9-7ZM18.5 7H23.6C26.2 7 27.5 8.5 27.5 11.2C27.5 13 26.7 14.4 25.4 15.1C27.2 15.7 28.2 17.4 28.2 19.6C28.2 22.9 26.2 25 23.3 25H18.5ZM21.5 9.8H23.2C24.3 9.8 24.7 10.5 24.7 11.6C24.7 12.8 24.2 13.6 23.1 13.6H21.5ZM21.5 16.4H23.4C24.7 16.4 25.3 17.3 25.3 18.8C25.3 20.5 24.6 22.3 23.3 22.3H21.5Z"/>
 </svg>
